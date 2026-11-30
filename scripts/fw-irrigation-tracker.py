@@ -923,7 +923,7 @@ def build_rows(api):
         if isinstance(hold, dict) and hold.get("until") == "time_approved":
             tids = {t["WorkTicketID"] for t in (r.get("_repair_t") or []) + (r.get("_assess_t") or [])}
             entries = [tm for tm in times if tm["WorkTicketID"] in tids and (tm.get("Hours") or 0) > 0]
-            ok = [tm for tm in entries if tm.get("ApprovedDateTime")]
+            ok = [tm for tm in entries if verified_time(tm)]
             if entries and len(ok) == len(entries):
                 lifted.append(str(r["Opp #"]))
                 continue
@@ -1639,6 +1639,13 @@ LICENSED_RATE = 75.00        # Denisse, licensed irrigator (2026-11-23)
 FW_MATERIAL_MARKUP = 1.35    # CoFW material markup on cost
 
 
+def verified_time(tm):
+    """Brenda's verification is Aspire's Accept step (AcceptedDateTime).
+    ApprovedDateTime is the later payroll approve-and-export, days after she
+    has verified the time, so waiting on it held jobs that were ready."""
+    return bool(tm.get("AcceptedDateTime") or tm.get("ApprovedDateTime"))
+
+
 def expected_repair_amount(api, r):
     """(expected, aspire, detail) for the repair tickets of one row."""
     oid = r.get("_main_id")
@@ -1649,7 +1656,7 @@ def expected_repair_amount(api, r):
     tids = [t["WorkTicketID"] for t in tickets]
     hours = labor = 0.0
     for tm in CTX.get("times", []):
-        if tm["WorkTicketID"] in tids and (tm.get("Hours") or 0) > 0:
+        if tm["WorkTicketID"] in tids and (tm.get("Hours") or 0) > 0 and not tm.get("WarrantyTime"):
             h = tm["Hours"]
             hours += h
             labor += h * (LICENSED_RATE if "denisse" in (tm.get("ContactName") or "").lower() else rate)
@@ -1693,7 +1700,7 @@ def invoice_check(rows, api=None):
             why.append("on hold")
         tids = {t["WorkTicketID"] for t in (r.get("_repair_t") or []) + (r.get("_assess_t") or [])}
         entries = [tm for tm in times if tm["WorkTicketID"] in tids and (tm.get("Hours") or 0) > 0]
-        unapproved = [tm for tm in entries if not tm.get("ApprovedDateTime")]
+        unapproved = [tm for tm in entries if not verified_time(tm)]
         if unapproved:
             why.append(f"waiting on Brenda's time approval ({len(entries) - len(unapproved)} of {len(entries)} entries approved)")
             # Nothing is judged over the PO until the time is approved: the
