@@ -60,6 +60,10 @@ RECIPIENTS = [
 ASPIRE_PORTAL = "https://cloud.youraspire.com"
 FW_PROPERTY_ID = 1096
 SEND_HOURS = (6, 15)          # Central; slots are 6:45am and 3pm
+# The spreadsheet email goes out once, at the end-of-day (3pm) slot. The 6:45am
+# run still makes its drafts (completion, emergency) but sends no email
+# (Evelin, 2026-11-30: Claude now runs the account day to day).
+EMAIL_HOURS = (15,)
 # A queued GitHub runner can start well after the dispatch (34 min on 11/16,
 # which skipped the morning run), so a late start still counts for its slot.
 SLOT_OF_HOUR = {6: 6, 7: 6, 8: 6, 15: 15, 16: 15}
@@ -1977,6 +1981,12 @@ def main(run):
         log(f"Dry run - wrote {path}")
         return
 
+    if not FORCE and slot_hour not in EMAIL_HOURS:
+        db.mark_processed("fw-irrigation-tracker", slot_key, note="drafts only, no email")
+        log(f"Drafts done; the tracker email goes out only at {EMAIL_HOURS}")
+        if draft_errors:
+            raise RuntimeError("Draft step failed: " + "; ".join(draft_errors))
+        return
     send_email(subject, html, plain, xlsx_bytes, xlsx_filename)
     if not FORCE:
         db.mark_processed("fw-irrigation-tracker", slot_key, note=subject)
