@@ -1656,7 +1656,7 @@ def expected_repair_amount(api, r):
     tids = [t["WorkTicketID"] for t in tickets]
     hours = labor = 0.0
     for tm in CTX.get("times", []):
-        if tm["WorkTicketID"] in tids and (tm.get("Hours") or 0) > 0 and not tm.get("WarrantyTime"):
+        if tm["WorkTicketID"] in tids and (tm.get("Hours") or 0) > 0:
             h = tm["Hours"]
             hours += h
             labor += h * (LICENSED_RATE if "denisse" in (tm.get("ContactName") or "").lower() else rate)
