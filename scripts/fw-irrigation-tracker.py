@@ -1185,6 +1185,10 @@ INVOICE_STATE = "fw-invoice-draft"
 # {"<opp #>": "what was checked"}. Without an entry, any difference between
 # the estimate and what was allocated keeps the job off Carlos's list.
 PARTS_VERIFIED_STATE = "fw-parts-verified"
+# Jobs over the PO that Evelin decided to invoice at actual with no heads-up
+# to the City: {"<opp #>": "her decision and date"}. They skip the over-PO
+# step and go on to the parts and amount checks.
+OVERAGE_OK_STATE = "fw-overage-ok"
 PENDING_DAYS = 21             # a flagged repair is retried this long, then dropped
 COMPANYCAM_BASE = "https://api.companycam.com/v2"
 COMPANYCAM_FW_PROJECT = os.environ.get("FW_COMPANYCAM_PROJECT_ID", "116203662")
@@ -1691,6 +1695,7 @@ def invoice_check(rows, api=None):
     times = CTX.get("times", [])
     parts = db.load_state(PARTS_STATE, {}) if db.is_configured() else {}
     verified = db.load_state(PARTS_VERIFIED_STATE, {}) if db.is_configured() else {}
+    overage_ok = db.load_state(OVERAGE_OK_STATE, {}) if db.is_configured() else {}
     ready = []
     for r in rows:
         if r["Stage"][:2] != "10":
@@ -1712,7 +1717,11 @@ def invoice_check(rows, api=None):
         if p:
             why.append(f"parts Jon listed are not in Aspire yet: {p['text']}")
         est, actual = r.get("Estimate $"), r.get("Actual $")
-        if not unapproved and est and actual and actual - est > REPRICE_TOLERANCE:
+        if str(r["Opp #"]) in overage_ok:
+            r["Needs Attention"] = re.sub(
+                r"Actual \$[\d,.]+ is over the \$[\d,.]+ PO; ask the City if they need a new PO(; )?",
+                "", r["Needs Attention"] or "").strip("; ")
+        elif not unapproved and est and actual and actual - est > REPRICE_TOLERANCE:
             why.append(f"${actual - est:,.2f} over the PO; waiting on the City about a new PO")
         # Last step: the parts on the ticket are the right parts. A match with
         # the estimate passes; any difference waits for a review recorded in
