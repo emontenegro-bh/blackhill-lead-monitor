@@ -186,7 +186,7 @@ STAGES = {
     "03": "Assessed - build estimate",
     "04": "Estimate in progress",
     "05": "Estimate sent - awaiting PO",
-    "06": "PO received - mark Won, move time, schedule",
+    "06": "PO received - schedule repair",
     "07": "Repair - needs scheduling",
     "08": "Repair scheduled",
     "09": "Repair worked - not marked complete",
@@ -968,7 +968,7 @@ STAGE_COLORS = {
     "00": "E4DFEC",                                          # new request
     "01": "FFF2CC", "02": "FFF2CC", "03": "FFE699",          # assessment
     "04": "FCE4D6", "05": "F8CBAD",                          # estimate / PO
-    "06": "F4B183",                                          # PO in, move time
+    "06": "F4B183",                                          # PO in, schedule repair
     "07": "DDEBF7", "08": "BDD7EE", "09": "9BC2E6",          # repair
     "10": "FFD966", "11": "F4B183",                          # invoicing
     "12": "E2EFDA", "13": "A9D08E",                          # payment
@@ -1182,7 +1182,7 @@ PDF_QUEUE_STATE = "fw-completion-pdf-queue"
 # has the part in the catalog and on the ticket).
 PARTS_STATE = "fw-parts-not-in-aspire"
 INVOICE_TO = ["BranchAdmin@blackhilltx.com"]
-INVOICE_MAILBOX = "irrigation@blackhilltx.com"   # Carlos's list is drafted in the shared inbox
+INVOICE_MAILBOX = DRAFT_MAILBOX   # Carlos's list is drafted in Evelin's mailbox (Evelin, 2026-11-30)
 INVOICE_SUBJECT = "FW Irrigation: jobs ready to invoice"
 INVOICE_STATE = "fw-invoice-draft"
 # Jobs whose parts differences Claude (or Evelin) reviewed and accepted:
