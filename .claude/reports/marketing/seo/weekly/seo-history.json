@@ -1,21 +1,4 @@
 {
-  "2026-04-28": {
-    "score": 27,
-    "pages_live": 21,
-    "pages_missing": 7,
-    "total_issues": 41,
-    "alt_text_pct": 78.3,
-    "images_total": 397,
-    "images_good": 311,
-    "images_poor": 86,
-    "images_missing": 0,
-    "schema_local_business": 11,
-    "schema_faq": 16,
-    "schema_aggregate_rating": 3,
-    "title_issues": 10,
-    "h1_issues": 0,
-    "meta_issues": 2
-  },
   "2026-05-04": {
     "score": 32,
     "pages_live": 22,
@@ -440,5 +423,22 @@
     "title_issues": 16,
     "h1_issues": 0,
     "meta_issues": 1
+  },
+  "2026-12-01": {
+    "score": 79,
+    "pages_live": 223,
+    "pages_missing": 0,
+    "total_issues": 318,
+    "alt_text_pct": 30.7,
+    "images_total": 10393,
+    "images_good": 3192,
+    "images_poor": 446,
+    "images_missing": 6755,
+    "schema_local_business": 186,
+    "schema_faq": 186,
+    "schema_aggregate_rating": 184,
+    "title_issues": 69,
+    "h1_issues": 0,
+    "meta_issues": 20
   }
 }
