@@ -463,6 +463,7 @@ def build_rows(api):
     emergency = {s["OpportunityID"] for s in services if not s.get("RemovedOpportunityRevisionID")
                  and "emergency" in (s.get("DisplayName") or "").lower()}
     CTX.update(times=times, visits=visits)
+    CTX.update(sent_on=sent_on)      # proposal email dates, for the daily report
     CTX.update(est_price=est_price, est_rate=est_rate, est_assess=est_assess)
     has_assess = {s["OpportunityID"] for s in services if s.get("ServiceID") == ASSESSMENT_SERVICE_ID}
     # Parts go on a won contract through a change order, which adds a service
@@ -1752,6 +1753,7 @@ def invoice_check(rows, api=None):
                     have = f"${got:,.2f}" if got is not None else "nothing (ticket not completed?)"
                     why.append(f"invoice amount check: Aspire T&M shows {have}, expected ${exp:,.2f} "
                                f"({detail}); set the T&M Override")
+        r["_precheck"] = list(why)      # reasons, for the daily report
         if why:
             note = "Pre-invoice check: " + "; ".join(why)
         else:

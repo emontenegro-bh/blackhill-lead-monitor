@@ -1072,6 +1072,12 @@ def main():
             n = archive_old_inbox(token)
             log(f"Archived {n} inbox message(s) older than {ARCHIVE_AFTER_DAYS} days")
             state["archived_on"] = today_ct
+            # The daily report reads these: how many moved, and when.
+            state["archived_count"] = n
+            state["archived_at"] = datetime.now(timezone.utc).isoformat()
+            hist = [h for h in state.get("archive_log", []) if h.get("date") != today_ct]
+            hist.append({"date": today_ct, "count": n, "at": state["archived_at"]})
+            state["archive_log"] = hist[-30:]
         except Exception as e:
             log(f"  ERROR archiving old inbox mail: {e}")
 
