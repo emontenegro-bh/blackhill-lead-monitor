@@ -1,0 +1,77 @@
+name: FW Irrigation Daily Report
+
+# Weekday checklist email to Evelin at 7:30am Central. Read only except for the
+# Aaron scheduling draft, which is created in Evelin's mailbox and never sent.
+#
+# Each time has a CDT and a CST UTC entry; the Central-hour guard in the script
+# drops the wrong one, and a once-a-day Supabase key (fw-daily-report) stops a
+# second run from sending twice. GitHub's scheduler drops runs in this repo, so
+# a cron-job.org dispatch of this file at 7:30 Central is the dependable
+# trigger if the cron below proves flaky (see CLAUDE.md). Do not rename the file.
+
+on:
+  schedule:
+    - cron: '30 12 * * 1-5'
+    - cron: '30 13 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build the report and print step statuses; send nothing, create no draft, save no state'
+        required: false
+        type: boolean
+        default: false
+      force:
+        description: 'Skip the Central-hour, weekend and once-a-day guards'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: fw-daily-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install openpyxl msal reportlab pillow
+
+      - name: Build and email the report
+        env:
+          ASPIRE_REPORTING_CLIENT_ID: ${{ secrets.ASPIRE_REPORTING_CLIENT_ID }}
+          ASPIRE_REPORTING_SECRET: ${{ secrets.ASPIRE_REPORTING_SECRET }}
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+          MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+          GMAIL_EMAIL: ${{ secrets.GMAIL_EMAIL }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          COMPANYCAM_TOKEN: ${{ secrets.COMPANYCAM_TOKEN }}
+          FW_TEAMS_WEBHOOK_URL: ${{ secrets.FW_TEAMS_WEBHOOK_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Drafts (Aaron's list) are created, never sent, in this mailbox.
+          FW_DRAFT_MAILBOX: evelin@blackhilltx.com
+          TRACKER_OUT_DIR: ${{ runner.temp }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
+          python scripts/fw-daily-report.py $ARGS
+
+  notify-failure:
+    needs: [report]
+    if: failure() || cancelled()
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      workflow_name: "FW Irrigation Daily Report"
+    secrets: inherit
