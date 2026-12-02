@@ -78,6 +78,9 @@ signal.alarm(780)
 CENTRAL = ZoneInfo("America/Chicago")
 DRY_RUN = "--dry-run" in sys.argv
 FORCE = "--force" in sys.argv
+# --inbox-check: City-mail step only, every 3 hours after the morning report
+# (10:30am, 1:30pm, 4:30pm Central weekdays; Evelin, 2026-12-02). Short email.
+INBOX_CHECK = "--inbox-check" in sys.argv
 IN_CI = bool(os.environ.get("GITHUB_ACTIONS"))
 
 SCRIPT = "fw-daily-report"
@@ -86,6 +89,8 @@ TO = ["evelin@blackhilltx.com"]
 IRRIGATION_BOX = mon.MAILBOX
 EVELIN_BOX = "evelin@blackhilltx.com"
 REPORT_HOURS = (7, 8)            # Central; 7:30am target, a late start still counts
+CHECK_HOURS = (10, 13, 16)       # Central; inbox checks at 10:30, 1:30, 4:30
+CHECK_STATE = "fw-inbox-check"
 JON_CONTACT_ID = 2384
 FW_PROPERTY = tracker.FW_PROPERTY_ID
 DRIVE_TOLERANCE = 0.25           # hours a job's drive may differ from its Distributed Time
@@ -873,13 +878,13 @@ STEPS = [
 ]
 
 
-def render_html(subject, results, sections, ctx):
+def render_html(subject, results, sections, ctx, heading="Completed this morning"):
     css = "font-family:Arial,sans-serif;font-size:14px;color:#111"
     h = [f"<html><body style=\"{css}\">",
          f"<p style=\"font-size:16px\"><b>{escape(subject)}</b><br>"
          f"<span style=\"color:#666;font-size:12px\">Generated {ctx.now.astimezone(CENTRAL):%A %m/%d/%y %I:%M %p} Central. "
          "Read only: nothing was sent to the City and nothing was changed in Aspire.</span></p>",
-         "<p><b>Completed this morning</b></p>"]
+         f"<p><b>{escape(heading)}</b></p>"]
     for title, res in results:
         h.append(f"<p style=\"margin:10px 0 2px\">{ICON[res.status]} <b>{escape(title)}</b>: {escape(res.summary)}</p>")
         if res.details:
@@ -893,9 +898,9 @@ def render_html(subject, results, sections, ctx):
     return "".join(h)
 
 
-def render_plain(subject, results, sections, ctx, full=True):
+def render_plain(subject, results, sections, ctx, full=True, heading="Completed this morning"):
     out = [subject, ""]
-    out.append("Completed this morning")
+    out.append(heading)
     for title, res in results:
         out.append(f"{ICON[res.status]} {title}: {res.summary}")
         if full:
@@ -926,7 +931,65 @@ def send_report(subject, html, plain):
 
 # -------------------------------------------------------------------- main ---
 
+def inbox_check(run):
+    """City emails in irrigation@ since the last check (or the morning report),
+    each matched to its job with a recommendation. Read only."""
+    ctx = Ctx()
+    now_c = ctx.now.astimezone(CENTRAL)
+    slot = f"inbox-{ctx.today:%Y-%m-%d}-{now_c.hour:02d}"
+    log("FW inbox check starting")
+    if not FORCE and not DRY_RUN:
+        if now_c.weekday() >= 5:
+            log("Skipping - weekend")
+            return
+        if now_c.hour not in CHECK_HOURS:
+            log(f"Skipping - Central hour is {now_c.hour:02d}, checks run at {CHECK_HOURS}")
+            return
+        if db.is_processed(SCRIPT, slot):
+            log("Skipping - this check already ran")
+            return
+    marks = []
+    for key in (STATE, CHECK_STATE):
+        try:
+            st = db.load_state(key, {}) if db.is_configured() else {}
+            if st.get("last_run"):
+                marks.append(datetime.fromisoformat(st["last_run"]))
+        except Exception as e:
+            log(f"state read failed ({key}): {e}")
+    ctx.last_run = max(marks) if marks else datetime.combine(ctx.today, dtime(7, 30), CENTRAL).astimezone(timezone.utc)
+    ctx.last_run = max(ctx.last_run, ctx.now - timedelta(days=3))
+    try:
+        ctx.api = tracker.Aspire(tracker.load_config())
+        ctx.rows = tracker.build_rows(ctx.api)
+        run.records = len(ctx.rows)
+    except Exception as e:
+        ctx.rows_err = ctx.api_err = f"{type(e).__name__}: {e}"[:300]
+    try:
+        res = step_city(ctx)
+    except Exception as e:
+        res = Res(FAIL, f"{type(e).__name__}: {e}"[:400])
+    sections = [("Waiting on you", list(dict.fromkeys(ctx.decisions))),
+                ("Needs a session", list(dict.fromkeys(ctx.needs)))]
+    when = f"{now_c:%I:%M %p}".lstrip("0").lower()
+    subject = f"FW Irrigation inbox check, {now_c:%a} {now_c.month}/{now_c.day} {when}"
+    results = [("City emails", res)]
+    html = render_html(subject, results, sections, ctx, heading="Irrigation inbox checked")
+    plain = render_plain(subject, results, sections, ctx, heading="Irrigation inbox checked")
+    if DRY_RUN:
+        print("\n" + render_plain(subject, results, sections, ctx, full=not IN_CI, heading="Irrigation inbox checked"))
+        return
+    send_report(subject, html, plain)
+    if not FORCE:
+        db.mark_processed(SCRIPT, slot, note=subject)
+    if res.status == OK:
+        db.save_state(CHECK_STATE, {"last_run": ctx.now.isoformat()})
+    if res.status == FAIL:
+        raise RuntimeError(f"Inbox check failed: {res.summary}")
+
+
 def main(run):
+    if INBOX_CHECK:
+        return inbox_check(run)
     ctx = Ctx()
     log("FW daily report starting")
     now_c = ctx.now.astimezone(CENTRAL)
