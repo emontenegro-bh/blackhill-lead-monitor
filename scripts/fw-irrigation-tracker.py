@@ -1154,7 +1154,8 @@ def send_email(subject, html_body, plain_body, xlsx_bytes, xlsx_filename):
 
 # --- Drafts ---
 #
-# Two Outlook drafts, created in Evelin's mailbox through Graph and never sent.
+# Outlook drafts created through Graph and never sent: the schedule draft in
+# Evelin's mailbox, the City completion draft in irrigation@ (COMPLETION_MAILBOX).
 # She reviews and sends each one herself.
 #
 #   3pm run: "jobs ready to schedule" to the ops manager, listing every FW
@@ -1175,6 +1176,9 @@ SCHEDULE_SUBJECT = "FW Irrigation: jobs ready to schedule for Jon"
 SCHEDULE_STATE = "fw-schedule-draft"
 # No Carlos or Denisse on the City completion draft (Evelin, 2026-11-24).
 COMPLETION_CC = ["irrigation@blackhilltx.com"]
+# The City completion draft is created in the irrigation inbox, not Evelin's
+# (Evelin, 2026-12-02). The cc to irrigation@ stays (Evelin, 2026-11-24).
+COMPLETION_MAILBOX = os.environ.get("FW_COMPLETION_MAILBOX", "irrigation@blackhilltx.com")
 COMPLETION_STATE = "fw-completion-drafts"
 PDF_QUEUE_STATE = "fw-completion-pdf-queue"
 # Jon's "Parts Not In Aspire" checklist answers waiting to be entered:
@@ -1554,9 +1558,10 @@ def upsert_schedule_draft(token, subject, html):
     return new
 
 
-def attach_pdf(token, message_id, file_name, pdf):
+def attach_pdf(token, message_id, file_name, pdf, mailbox=None):
     import base64
-    graph_call(token, "POST", f"/users/{DRAFT_MAILBOX}/messages/{message_id}/attachments", {
+    mailbox = mailbox or DRAFT_MAILBOX
+    graph_call(token, "POST", f"/users/{mailbox}/messages/{message_id}/attachments", {
         "@odata.type": "#microsoft.graph.fileAttachment", "name": file_name,
         "contentType": "application/pdf", "contentBytes": base64.b64encode(pdf).decode()})
 
@@ -1572,7 +1577,7 @@ def attach_completion_pdfs(token, draft_id, jobs):
         try:
             checklist = cc.get(f"/projects/{COMPANYCAM_FW_PROJECT}/checklists/{j['checklist_id']}")
             pdf = build_pdf(checklist, j["address"])
-            attach_pdf(token, draft_id, name, pdf)
+            attach_pdf(token, draft_id, name, pdf, mailbox=COMPLETION_MAILBOX)
             log(f"  attached {name} ({len(pdf):,} bytes)")
         except Exception as e:
             log(f"  could not attach {name}: {e}")
@@ -1885,14 +1890,16 @@ def run_drafts(api, rows, which, test=False):
                         print(f"  checklist {j['checklist_id']} \"{j['checklist_name']}\" "
                               f"-> \"{j['address']} - Work Order.pdf\" (WT {j['wt']})")
                     return errors
-                draft_id = create_draft(tok(), subject, html, city_to, COMPLETION_CC)
+                draft_id = create_draft(tok(), subject, html, city_to, COMPLETION_CC,
+                                        mailbox=COMPLETION_MAILBOX)
                 # PDFs are built from the CompanyCam API and attached here. Only
                 # a job whose PDF fails goes to the queue for a manual export.
                 failed = attach_completion_pdfs(tok(), draft_id, jobs)
                 if failed:
                     queue = db.load_state(PDF_QUEUE_STATE, {"jobs": []})
                     queue.setdefault("jobs", [])
-                    queue["jobs"] += [{"draft_message_id": draft_id, "checklist_id": j["checklist_id"],
+                    queue["jobs"] += [{"draft_message_id": draft_id, "mailbox": COMPLETION_MAILBOX,
+                                       "checklist_id": j["checklist_id"],
                                        "file_name": f"{j['address']} - Work Order.pdf",
                                        "address": j["address"], "work_ticket": j["wt"],
                                        "queued_at": now.isoformat()} for j in failed]
