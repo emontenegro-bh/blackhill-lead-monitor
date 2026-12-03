@@ -768,6 +768,11 @@ def build_rows(api):
                               else main_opp["_kind"]) if main_opp else "",
             "Contract Status": status or "",
             "Estimate $": est or None,
+            # Last "Proposal for your review" email Aspire logged for this
+            # contract. Check it before sending a proposal: Aspire sends from
+            # Evelin's mailbox, so irrigation@ never shows it (2026-12-03).
+            "Proposal Sent": (day(sent_on[main_opp["OpportunityID"]])
+                              if main_opp and main_opp["OpportunityID"] in sent_on else None),
             "PO #": po,
             "Won Date": day(main_opp.get("WonDate")) if main_opp else None,
             "Time Moved": (("Yes" if time_moved else "No") if qts else ("Yes" if a_hours > 0 else ""))
@@ -982,12 +987,12 @@ MONEY = '"$"#,##0.00'
 COLS = [
     "Stage", "Opp #", "Address", "Needs Attention",
     "Quick Ticket Opp #", "Assessment Ticket #", "Assessment Scheduled", "Assessment Done",
-    "Contract Type", "Contract Status", "PO #", "Won Date",
+    "Contract Type", "Contract Status", "Proposal Sent", "PO #", "Won Date",
     "Time Moved", "Repair Ticket #", "Repair Scheduled", "Repair Done",
     "Estimate $", "Actual $", "Repair Override $",
     "Invoice #", "Invoice Date", "Invoiced $", "Invoice Email Status", "Days Outstanding",
     "Changed (24h)", "Last Activity"]
-DATE_COLS = ("Assessment Scheduled", "Assessment Done", "Won Date", "Repair Scheduled", "Repair Done",
+DATE_COLS = ("Assessment Scheduled", "Assessment Done", "Proposal Sent", "Won Date", "Repair Scheduled", "Repair Done",
              "Invoice Date")
 WIDTHS = {"Stage": 38, "Address": 28, "Needs Attention": 50, "Last Activity": 17,
           "Contract Type": 30, "Contract Status": 12}
