@@ -1198,6 +1198,11 @@ PARTS_VERIFIED_STATE = "fw-parts-verified"
 # to the City: {"<opp #>": "her decision and date"}. They skip the over-PO
 # step and go on to the parts and amount checks.
 OVERAGE_OK_STATE = "fw-overage-ok"
+# {opp #: {"amount": <repair $>, "why": ...}} -- a repair bill Evelin approved that
+# differs from hours x rate + parts at estimate prices (e.g. an override that
+# keeps the quoted part price). Passes the amount check only while Aspire
+# still bills exactly that amount (Evelin, 2026-12-03).
+AMOUNT_OK_STATE = "fw-invoice-amount-ok"
 PENDING_DAYS = 21             # a flagged repair is retried this long, then dropped
 COMPANYCAM_BASE = "https://api.companycam.com/v2"
 COMPANYCAM_FW_PROJECT = os.environ.get("FW_COMPANYCAM_PROJECT_ID", "116203662")
@@ -1233,26 +1238,39 @@ def _li(items):
 def schedule_lists(api, rows):
     """(assessments, repairs, has_emergency) not on Jon's schedule.
 
-    Candidates come from the stage (01, or 07 with a PO), then every ticket is
-    re-checked against Aspire: still open, and no WorkTicketVisit with a
-    ScheduledDate. A repair without a PO is never listed."""
+    Candidates come from the stage (01/02, or 07/08 with a PO), then every
+    ticket is re-checked against Aspire: still open, and no WorkTicketVisit
+    dated today or later. A ticket whose visits are all in the past and that
+    has no hours was missed (Jon never got to it), so it goes back on the list
+    with the missed date (Evelin, 2026-12-03). A repair without a PO is never
+    listed."""
     cands = []
     for r in rows:
         code = r["Stage"][:2]
-        if code == "01":
+        if code in ("01", "02"):
             cands += [("a", r, t) for t in r.get("_assess_t") or [] if OPEN_TICKET(t)]
-        elif code == "07" and r.get("PO #"):
+        elif code in ("07", "08") and r.get("PO #"):
             cands += [("r", r, t) for t in r.get("_repair_t") or [] if OPEN_TICKET(t)]
     ids = [t["WorkTicketID"] for _, _, t in cands]
     fresh = {t["WorkTicketID"]: t for t in api.get_in("WorkTickets", "WorkTicketID", ids)}
-    on_sched = {v["WorkTicketID"] for v in api.get_in("WorkTicketVisits", "WorkTicketID", ids)
-                if v.get("ScheduledDate")}
+    today = datetime.now(CENTRAL).date()
+    visit_days = {}
+    for v in api.get_in("WorkTicketVisits", "WorkTicketID", ids):
+        if v.get("ScheduledDate"):
+            visit_days.setdefault(v["WorkTicketID"], []).append(day(v["ScheduledDate"]))
     out = {"a": [], "r": []}
     for kind, r, t in cands:
         tid = t["WorkTicketID"]
-        if tid in on_sched or not OPEN_TICKET(fresh.get(tid, t)):
+        ft = fresh.get(tid, t)
+        if not OPEN_TICKET(ft):
             continue
-        line = f"{r['Address']}, Opp #{r['_opp_no']}, WT {t['WorkTicketNumber']}"
+        days = [d for d in visit_days.get(tid, []) if d]
+        missed = ""
+        if days:
+            if max(days) >= today or (ft.get("HoursAct") or 0) > 0:
+                continue                      # on the schedule, or worked
+            missed = f" (missed {max(days).month}/{max(days).day} visit, reschedule)"
+        line = f"{r['Address']}, Opp #{r['_opp_no']}, WT {t['WorkTicketNumber']}" + missed
         if kind == "r" and r.get("_licensed"):
             line += " (Denisse must be on site; coordinate the date with her)"
         out[kind].append((not r.get("_emergency"), line + (" (EMERGENCY)" if r.get("_emergency") else "")))
@@ -1706,6 +1724,7 @@ def invoice_check(rows, api=None):
     parts = db.load_state(PARTS_STATE, {}) if db.is_configured() else {}
     verified = db.load_state(PARTS_VERIFIED_STATE, {}) if db.is_configured() else {}
     overage_ok = db.load_state(OVERAGE_OK_STATE, {}) if db.is_configured() else {}
+    amount_ok = db.load_state(AMOUNT_OK_STATE, {}) if db.is_configured() else {}
     ready = []
     for r in rows:
         if r["Stage"][:2] != "10":
@@ -1752,12 +1771,17 @@ def invoice_check(rows, api=None):
                     exp, got, detail = expected_repair_amount(api, r)
                 except Exception as e:
                     exp, got, detail = None, None, f"could not compute ({e})"
+                ok = (amount_ok.get(str(r["Opp #"])) or {}).get("amount")
                 if exp is None:
                     why.append(f"invoice amount check: {detail}")
+                elif got is not None and ok is not None and abs(got - ok) <= 0.01:
+                    r["_bill_repair"] = got          # Evelin approved this amount
                 elif got is None or abs(exp - got) > 1.00:
                     have = f"${got:,.2f}" if got is not None else "nothing (ticket not completed?)"
                     why.append(f"invoice amount check: Aspire T&M shows {have}, expected ${exp:,.2f} "
                                f"({detail}); set the T&M Override")
+                else:
+                    r["_bill_repair"] = got
         r["_precheck"] = list(why)      # reasons, for the daily report
         if why:
             note = "Pre-invoice check: " + "; ".join(why)
@@ -1770,13 +1794,29 @@ def invoice_check(rows, api=None):
 
 def invoice_draft(ready):
     cell = "border:1px solid #000;padding:4px 10px"
-    head = "".join(f"<th style=\"{cell};text-align:left\">{h}</th>" for h in ("Opp #", "Address"))
+    # Amounts the invoices should come to, so Carlos can check Invoicing
+    # Assistant against them (Evelin, 2026-12-03). Assessment = the fixed
+    # fee on the assessment ticket; repair = what invoice_check verified
+    # Aspire will bill (T&M Override, else T&M Calc).
+    def money(x):
+        return f"${x:,.2f}" if x is not None else "check"
+
+    def amounts(r):
+        assess = sum((t.get("Price") or 0) for t in r.get("_assess_t") or []) or None
+        repair = r.get("_bill_repair")
+        total = assess + repair if assess is not None and repair is not None else None
+        return money(assess), money(repair), money(total)
+
+    cols = ("Opp #", "Address", "Assessment", "Repair", "Total")
+    head = "".join(f"<th style=\"{cell};text-align:left\">{h}</th>" for h in cols)
     body = "".join("<tr>" + "".join(f"<td style=\"{cell}\">{escape(str(x))}</td>"
-                                    for x in (r["Opp #"], r["Address"])) + "</tr>" for r in ready)
+                                    for x in (r["Opp #"], r["Address"], *amounts(r))) + "</tr>"
+                   for r in ready)
     html = ("<html><body style=\"font-family:Arial,sans-serif;font-size:14px\">"
             "<p>Hi Carlos,</p>"
             "<p>These Fort Worth irrigation jobs are ready to invoice. Invoice both the "
-            "assessment and the repair on each one.</p>"
+            "assessment and the repair on each one; the totals below are what Aspire should "
+            "bill.</p>"
             + (f"<table style=\"border-collapse:collapse;border:1px solid #000\"><tr>{head}</tr>{body}</table>"
                if ready else "<p>None</p>")
             + "</body></html>")
