@@ -1451,17 +1451,18 @@ def wo_po_for(r):
 
 
 def completion_draft(jobs, greeting):
-    """jobs: [{address, wo, po, date}]"""
+    """jobs: [{address, po, date}]. The City wants the PO only, not the work
+    order number (owner's instruction, 2026-12-04)."""
     if len(jobs) == 1:
         j = jobs[0]
-        subject = f"Completed: {j['address']}, Work Order {j['wo']}, PO {j['po']}"
+        subject = f"Completed: {j['address']}, PO {j['po']}"
     else:
         subject = f"Completed: {len(jobs)} Irrigation Work Orders, Completion Pictures Attached"
     cell = "border:1px solid #000;padding:4px 10px"
     head = "".join(f"<th style=\"{cell};text-align:left\">{h}</th>"
-                   for h in ("Address", "Work Order", "PO", "Date completed"))
+                   for h in ("Address", "PO", "Date completed"))
     body = "".join("<tr>" + "".join(f"<td style=\"{cell}\">{escape(str(x))}</td>"
-                                    for x in (j["address"], j["wo"], j["po"], f"{j['date']:%m/%d/%Y}"))
+                                    for x in (j["address"], j["po"], f"{j['date']:%m/%d/%Y}"))
                    + "</tr>" for j in jobs)
     html = ("<html><body style=\"font-family:Arial,sans-serif;font-size:14px\">"
             f"<p>Hello {escape(greeting)},</p>"
@@ -1490,8 +1491,8 @@ def plan_completions(rows, state, now):
             flags.append((r, t, f"Completion email: repair WT {wt} left out, {problem}"))
             continue
         wo, po, notes = wo_po_for(r)
-        if not wo:
-            notes.append(f"Completion draft: no City work order found for WT {wt}; fill it in")
+        if not po:
+            notes.append(f"Completion draft: no City PO found for WT {wt}; fill it in")
         for n in notes:
             flags.append((r, None, n))
         try:
