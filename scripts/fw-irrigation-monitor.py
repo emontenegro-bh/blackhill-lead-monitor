@@ -320,8 +320,8 @@ def archive_old_inbox(token):
 # Evelin, 2026-12-08: archive handled mail without being asked, so the inbox
 # holds only what still needs a reply. A message in the Inbox is handled when
 #   - we sent it (our own copy, or an internal note),
-#   - it is a quote request or PO email this monitor has already processed
-#     (the job now lives in Aspire, the Teams card and the tracker),
+#   - it is a quote request this monitor has already processed (the job now
+#     lives in Aspire, the Teams card and the tracker; PO emails stay),
 #   - it is a "PO noted" acknowledgement, or
 #   - someone at Black Hill replied in the same conversation after it arrived,
 #   - or Black Hill wrote later about the same job in any thread (see followed_up).
@@ -384,7 +384,10 @@ def handled_reason(m, conversation, processed, ours=()):
     preview = m.get("bodyPreview") or ""
     if _ACK_RE.match(preview):
         return "acknowledgement"
-    if m.get("id") in processed and classify(preview) in ("quote", "po"):
+    # Quote requests only. A PO email stays until Black Hill follows up on the
+    # job (PO entered, repair scheduled): Evelin watches the Inbox for POs, and
+    # archiving the Dorothy PO minutes after it arrived hid it (2026-12-08).
+    if m.get("id") in processed and classify(preview) == "quote":
         return "processed"
     got = m.get("receivedDateTime") or ""
     if any(_sender(c).endswith(OUR_DOMAIN) and (c.get("receivedDateTime") or "") > got
