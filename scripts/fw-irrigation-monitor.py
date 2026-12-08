@@ -415,11 +415,16 @@ def archive_handled(token):
                                    timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     url = (f"https://graph.microsoft.com/v1.0/users/{MAILBOX}/messages"
            f"?$filter=receivedDateTime%20ge%20{since}"
-           f"&$select=from,subject,bodyPreview,toRecipients,ccRecipients,receivedDateTime&$top=100")
+           f"&$select=from,subject,body,toRecipients,ccRecipients,receivedDateTime&$top=50")
     ours = []
-    for _ in range(20):
+    for _ in range(40):
         page = graph_get(token, url) or {}
-        ours += [o for o in page.get("value", []) if _sender(o).endswith(OUR_DOMAIN)]
+        for o in page.get("value", []):
+            if _sender(o).endswith(OUR_DOMAIN):
+                # Match on the whole email: the 255-character preview cuts
+                # off the job list in a multi-job completion email.
+                o["bodyPreview"] = html_to_text((o.pop("body", None) or {}).get("content", ""))
+                ours.append(o)
         url = page.get("@odata.nextLink")
         if not url:
             break
