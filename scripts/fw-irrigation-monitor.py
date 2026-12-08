@@ -86,6 +86,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
@@ -313,6 +314,88 @@ def archive_old_inbox(token):
             except Exception as e:
                 log(f"  archive failed for '{(m.get('subject') or '')[:60]}': {e}")
                 return moved
+    return moved
+
+
+# Evelin, 2026-12-08: archive handled mail without being asked, so the inbox
+# holds only what still needs a reply. A message in the Inbox is handled when
+#   - we sent it (our own copy, or an internal note),
+#   - it is a quote request or PO email this monitor has already processed
+#     (the job now lives in Aspire, the Teams card and the tracker),
+#   - it is a "PO noted" acknowledgement, or
+#   - someone at Black Hill replied in the same conversation after it arrived.
+# Anything else, a City question nobody has answered, stays in the Inbox.
+# Moving to Archive is reversible; the monitor and tracker read every folder.
+OUR_DOMAIN = "blackhilltx.com"
+HANDLED_SWEEP_MINUTES = _int_env("FW_HANDLED_SWEEP_MINUTES", 30)
+_ACK_RE = re.compile(r"^\s*po noted\b", re.IGNORECASE)
+
+
+def _sender(m):
+    return (((m.get("from") or {}).get("emailAddress") or {}).get("address") or "").lower()
+
+
+def _move_to_archive(token, msg_id):
+    req = urllib.request.Request(
+        f"https://graph.microsoft.com/v1.0/users/{MAILBOX}/messages/{msg_id}/move",
+        data=json.dumps({"destinationId": "archive"}).encode(), method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=45):
+        pass
+
+
+def handled_reason(m, conversation, processed):
+    """Why an Inbox message counts as handled, or None to leave it."""
+    if _sender(m).endswith(OUR_DOMAIN):
+        return "ours"
+    preview = m.get("bodyPreview") or ""
+    if _ACK_RE.match(preview):
+        return "acknowledgement"
+    if m.get("id") in processed and classify(preview) in ("quote", "po"):
+        return "processed"
+    got = m.get("receivedDateTime") or ""
+    if any(_sender(c).endswith(OUR_DOMAIN) and (c.get("receivedDateTime") or "") > got
+           for c in conversation):
+        return "replied"
+    return None
+
+
+def archive_handled(token):
+    """Move handled Inbox messages to Archive. Returns {reason: count}.
+    Flag-and-continue per message."""
+    url = (f"https://graph.microsoft.com/v1.0/users/{MAILBOX}/mailFolders/inbox/messages"
+           f"?$select=id,from,receivedDateTime,conversationId,bodyPreview,subject&$top=100")
+    inbox = []
+    for _ in range(10):
+        page = graph_get(token, url) or {}
+        inbox += page.get("value", [])
+        url = page.get("@odata.nextLink")
+        if not url:
+            break
+    fw_ids = [m["id"] for m in inbox if _sender(m).endswith(SENDER_DOMAIN)]
+    unprocessed = set(db.filter_unprocessed(SCRIPT_NAME, fw_ids)) if fw_ids else set()
+    processed = set(fw_ids) - unprocessed
+    convs = {}
+    moved = {}
+    for m in inbox:
+        cid = m.get("conversationId")
+        if cid and cid not in convs and not _sender(m).endswith(OUR_DOMAIN):
+            q = urllib.parse.quote(f"conversationId eq '{cid}'")
+            try:
+                convs[cid] = (graph_get(token,
+                    f"https://graph.microsoft.com/v1.0/users/{MAILBOX}/messages"
+                    f"?$filter={q}&$select=from,receivedDateTime&$top=50") or {}).get("value", [])
+            except Exception as e:
+                log(f"  conversation lookup failed for '{(m.get('subject') or '')[:60]}': {e}")
+                convs[cid] = []
+        why = handled_reason(m, convs.get(cid, []), processed)
+        if not why:
+            continue
+        try:
+            _move_to_archive(token, m["id"])
+            moved[why] = moved.get(why, 0) + 1
+        except Exception as e:
+            log(f"  archive failed for '{(m.get('subject') or '')[:60]}': {e}")
     return moved
 
 
@@ -1080,6 +1163,18 @@ def main():
             state["archive_log"] = hist[-30:]
         except Exception as e:
             log(f"  ERROR archiving old inbox mail: {e}")
+
+    last = state.get("handled_sweep_at")
+    due = not last or (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() \
+        >= HANDLED_SWEEP_MINUTES * 60
+    if not DRY_RUN and due:
+        try:
+            moved = archive_handled(token)
+            log(f"Archived handled inbox mail: {moved or 'none'}")
+            state["handled_sweep_at"] = datetime.now(timezone.utc).isoformat()
+            state["handled_archived"] = moved
+        except Exception as e:
+            log(f"  ERROR archiving handled inbox mail: {e}")
 
     if not DRY_RUN:
         db.save_state(SCRIPT_NAME, state)
