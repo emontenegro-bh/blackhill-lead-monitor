@@ -2644,5 +2644,83 @@
       "website_clicks": 1,
       "direction_requests": 6
     }
+  },
+  {
+    "date": "2026-12-08",
+    "date_range": "2026-11-29 to 2026-12-05",
+    "gsc": {
+      "impressions": 4492,
+      "clicks": 15,
+      "ctr": 0.33,
+      "avg_position": 38.44
+    },
+    "priority_keywords": [
+      {
+        "query": "aledo stormwater drainage contractors",
+        "position": 57.6,
+        "impressions": 34,
+        "clicks": 0
+      },
+      {
+        "query": "aledo sprinkler system repair",
+        "position": 52.6,
+        "impressions": 22,
+        "clicks": 0
+      },
+      {
+        "query": "black hill landscaping",
+        "position": 1.3,
+        "impressions": 21,
+        "clicks": 10
+      },
+      {
+        "query": "aledo irrigation system repair",
+        "position": 34.3,
+        "impressions": 18,
+        "clicks": 0
+      },
+      {
+        "query": "24 hour tree removal service",
+        "position": 52.2,
+        "impressions": 13,
+        "clicks": 0
+      },
+      {
+        "query": "arlington commercial landscaping",
+        "position": 35.9,
+        "impressions": 7,
+        "clicks": 0
+      },
+      {
+        "query": "arlington irrigation system repair",
+        "position": 35,
+        "impressions": 7,
+        "clicks": 0
+      },
+      {
+        "query": "arlington sprinkler repair",
+        "position": 29.3,
+        "impressions": 7,
+        "clicks": 0
+      },
+      {
+        "query": "arlington sprinkler system repair",
+        "position": 26.3,
+        "impressions": 7,
+        "clicks": 0
+      },
+      {
+        "query": "24 hour emergency tree removal",
+        "position": 47.8,
+        "impressions": 6,
+        "clicks": 0
+      }
+    ],
+    "gbp": {
+      "total_views": 107,
+      "calls": 0,
+      "website_clicks": 4,
+      "direction_requests": 10
+    }
   }
 ]
