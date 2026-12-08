@@ -33,6 +33,11 @@ on:
         description: 'normal | dry-run (parse and print, post nothing) | test (mailbox access only)'
         required: false
         default: 'normal'
+      sweep_now:
+        description: 'Run the handled-mail archive sweep this run, even if one ran in the last 30 minutes'
+        required: false
+        type: boolean
+        default: false
       lookback_minutes:
         description: 'How far back to read. Blank uses the 1440-minute default. Raise it to replay a backlog after an outage; dedupe on the work order number makes that safe.'
         required: false
@@ -85,6 +90,7 @@ jobs:
           FW_TEAMS_WEBHOOK_URL: ${{ secrets.FW_TEAMS_WEBHOOK_URL }}
           # Blank falls through to the script's own 1440-minute default.
           FW_LOOKBACK_MINUTES: ${{ github.event.inputs.lookback_minutes }}
+          FW_HANDLED_SWEEP_MINUTES: ${{ github.event.inputs.sweep_now == 'true' && '0' || '' }}
         run: |
           FLAG=""
           case "${{ github.event.inputs.mode }}" in

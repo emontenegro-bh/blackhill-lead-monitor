@@ -323,7 +323,8 @@ def archive_old_inbox(token):
 #   - it is a quote request or PO email this monitor has already processed
 #     (the job now lives in Aspire, the Teams card and the tracker),
 #   - it is a "PO noted" acknowledgement, or
-#   - someone at Black Hill replied in the same conversation after it arrived.
+#   - someone at Black Hill replied in the same conversation after it arrived,
+#   - or Black Hill wrote later about the same job in any thread (see followed_up).
 # Anything else, a City question nobody has answered, stays in the Inbox.
 # Moving to Archive is reversible; the monitor and tracker read every folder.
 OUR_DOMAIN = "blackhilltx.com"
@@ -344,7 +345,39 @@ def _move_to_archive(token, msg_id):
         pass
 
 
-def handled_reason(m, conversation, processed):
+_STREET_RE = re.compile(r"\b(\d{3,6})\s+([A-Za-z]{3,})")
+
+
+def job_keys(m):
+    """Work order numbers and house-number + street-word keys a message names."""
+    text = f"{m.get('subject') or ''} {m.get('bodyPreview') or ''}"
+    keys = {w for w in WO_RE.findall(text)}
+    keys |= {f"{n} {st.lower()}" for n, st in _STREET_RE.findall(m.get("subject") or "")}
+    return keys
+
+
+def followed_up(m, ours):
+    """Evelin, 2026-12-08: a City note that never got a reply in its own thread
+    is still handled once the job moved forward, i.e. Black Hill wrote later
+    about the same work order or address in any thread. A note that names no
+    job (a list, a general question) is handled once Black Hill wrote to its
+    sender afterwards."""
+    got = m.get("receivedDateTime") or ""
+    later = [o for o in ours if (o.get("receivedDateTime") or "") > got]
+    keys = job_keys(m)
+    if keys:
+        for o in later:
+            text = f"{o.get('subject') or ''} {o.get('bodyPreview') or ''}".lower()
+            if any(k.lower() in text for k in keys):
+                return True
+        return False
+    who = _sender(m)
+    return any(who in [((r.get("emailAddress") or {}).get("address") or "").lower()
+                       for r in (o.get("toRecipients") or []) + (o.get("ccRecipients") or [])]
+               for o in later)
+
+
+def handled_reason(m, conversation, processed, ours=()):
     """Why an Inbox message counts as handled, or None to leave it."""
     if _sender(m).endswith(OUR_DOMAIN):
         return "ours"
@@ -357,6 +390,8 @@ def handled_reason(m, conversation, processed):
     if any(_sender(c).endswith(OUR_DOMAIN) and (c.get("receivedDateTime") or "") > got
            for c in conversation):
         return "replied"
+    if ours and followed_up(m, ours):
+        return "followed up"
     return None
 
 
@@ -375,6 +410,19 @@ def archive_handled(token):
     fw_ids = [m["id"] for m in inbox if _sender(m).endswith(SENDER_DOMAIN)]
     unprocessed = set(db.filter_unprocessed(SCRIPT_NAME, fw_ids)) if fw_ids else set()
     processed = set(fw_ids) - unprocessed
+    # Everything Black Hill sent or copied here in the last 45 days, any folder.
+    since = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 45 * 86400,
+                                   timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    url = (f"https://graph.microsoft.com/v1.0/users/{MAILBOX}/messages"
+           f"?$filter=receivedDateTime%20ge%20{since}"
+           f"&$select=from,subject,bodyPreview,toRecipients,ccRecipients,receivedDateTime&$top=100")
+    ours = []
+    for _ in range(20):
+        page = graph_get(token, url) or {}
+        ours += [o for o in page.get("value", []) if _sender(o).endswith(OUR_DOMAIN)]
+        url = page.get("@odata.nextLink")
+        if not url:
+            break
     convs = {}
     moved = {}
     for m in inbox:
@@ -388,7 +436,7 @@ def archive_handled(token):
             except Exception as e:
                 log(f"  conversation lookup failed for '{(m.get('subject') or '')[:60]}': {e}")
                 convs[cid] = []
-        why = handled_reason(m, convs.get(cid, []), processed)
+        why = handled_reason(m, convs.get(cid, []), processed, ours)
         if not why:
             continue
         try:
