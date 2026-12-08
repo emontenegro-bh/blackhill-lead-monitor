@@ -1708,10 +1708,17 @@ def expected_repair_amount(api, r):
             unit = (a.get("ItemUnitCost") or 0) * FW_MATERIAL_MARKUP
         parts += (a.get("ItemQuantity") or 0) * unit
     fresh = {t["WorkTicketID"]: t for t in api.get_in("WorkTickets", "WorkTicketID", tids)}
+    # What Aspire will bill: the T&M Override if one is set, else the ticket's
+    # EarnedRevenue. The API's TMCalcAmount is a stale snapshot: on 2026-12-08
+    # it was off on four repairs whose EarnedRevenue (rewritten when the time
+    # was accepted) matched to the cent, and comparing to it wrongly called
+    # for T&M Overrides.
     got = None
     for tid in tids:
         t = fresh.get(tid, {})
-        amt = t.get("TMOverrideAmount") or t.get("TMCalcAmount")
+        amt = t.get("TMOverrideAmount") or t.get("EarnedRevenue")
+        if amt is None:
+            amt = t.get("TMCalcAmount")
         if amt is not None:
             got = (got or 0) + amt
     exp = round(labor + parts, 2)
@@ -1769,8 +1776,8 @@ def invoice_check(rows, api=None):
                 diffs = [f"could not compare parts ({e})"]
             if diffs and str(r["Opp #"]) not in verified:
                 why.append("verify parts against the estimate: " + "; ".join(diffs))
-            # Then the amount Aspire will bill (what Invoicing Assistant pulls:
-            # T&M Override, else T&M Calc, on the repair tickets) must equal
+            # Then the amount Aspire will bill (T&M Override, else the repair
+            # tickets' EarnedRevenue; see expected_repair_amount) must equal
             # hours (incl. distributed) x rate + parts used at estimate prices.
             if not why:
                 try:
@@ -1784,8 +1791,8 @@ def invoice_check(rows, api=None):
                     r["_bill_repair"] = got          # Evelin approved this amount
                 elif got is None or abs(exp - got) > 1.00:
                     have = f"${got:,.2f}" if got is not None else "nothing (ticket not completed?)"
-                    why.append(f"invoice amount check: Aspire T&M shows {have}, expected ${exp:,.2f} "
-                               f"({detail}); set the T&M Override")
+                    why.append(f"invoice amount check: Aspire shows {have}, expected ${exp:,.2f} "
+                               f"({detail}); check the ticket's T&M in Aspire before changing anything")
                 else:
                     r["_bill_repair"] = got
         r["_precheck"] = list(why)      # reasons, for the daily report
@@ -1803,7 +1810,7 @@ def invoice_draft(ready):
     # Amounts the invoices should come to, so Carlos can check Invoicing
     # Assistant against them (Evelin, 2026-12-03). Assessment = the fixed
     # fee on the assessment ticket; repair = what invoice_check verified
-    # Aspire will bill (T&M Override, else T&M Calc).
+    # Aspire will bill (T&M Override, else EarnedRevenue).
     def money(x):
         return f"${x:,.2f}" if x is not None else "check"
 
