@@ -4,15 +4,16 @@
 Every opportunity on the "FW Irrigation Repairs" property (PropertyID 1096),
 one row each, with the stage it is at right now: estimate in progress, sent
 for PO, scheduled, complete, invoiced, sent, paid. Emails Evelin and Carlos an
-.xlsx twice a day (6:45am and 3pm Central, Mon-Fri).
+.xlsx once a day (3pm Central, Mon-Fri); the 6:45am and 4pm runs only make
+drafts.
 
 Stage comes from live Aspire data on every run, so nothing is stored between
 runs. "Changed" marks rows whose opportunity, ticket or invoice was touched
 in the last 24 hours.
 
-cron-job.org dispatches the workflow at 6:45 and 15:00 Central; GitHub's own
-cron is only a backstop, since its scheduler drops runs in this repo. The
-script sends only on weekdays when the Central hour is 6 or 15, and only once per slot:
+cron-job.org dispatches the workflow at 6:45, 15:00 and 16:00 Central; GitHub's
+own cron is only a backstop, since its scheduler drops runs in this repo. The
+script runs only on weekdays when the Central hour is 6, 15 or 16, and only once per slot:
 the first run records the slot in Supabase and every later run skips it.
 
 Usage:
@@ -59,14 +60,16 @@ RECIPIENTS = [
 ]
 ASPIRE_PORTAL = "https://cloud.youraspire.com"
 FW_PROPERTY_ID = 1096
-SEND_HOURS = (6, 15)          # Central; slots are 6:45am and 3pm
+SEND_HOURS = (6, 15, 16)      # Central; slots are 6:45am, 3pm and 4pm
 # The spreadsheet email goes out once, at the end-of-day (3pm) slot. The 6:45am
 # run still makes its drafts (completion, emergency) but sends no email
 # (Evelin, 2026-11-30: Claude now runs the account day to day).
 EMAIL_HOURS = (15,)
 # A queued GitHub runner can start well after the dispatch (34 min on 11/16,
 # which skipped the morning run), so a late start still counts for its slot.
-SLOT_OF_HOUR = {6: 6, 7: 6, 8: 6, 15: 15, 16: 15}
+# The 4pm slot (City completion draft at the end of Jon's day, Evelin
+# 2026-12-09) takes hour 16, so a 3pm run that starts after 4pm is lost.
+SLOT_OF_HOUR = {6: 6, 7: 6, 8: 6, 15: 15, 16: 16, 17: 16}
 ORPHAN_CANCEL_DAYS = 7         # unmatched City cancel notes older than this are dropped
 STALE_COMPLETE_DAYS = 3       # complete but not invoiced longer than this gets flagged
 CENTRAL = ZoneInfo("America/Chicago")
@@ -78,8 +81,9 @@ DRAFT_TEST = "--draft-test" in sys.argv
 # Mark every repair worked so far as already emailed, then exit.
 SEED_COMPLETIONS = "--seed-completions" in sys.argv
 # Which drafts to make on a --force run: --drafts=schedule,completion (or none).
-# Unset, the slot decides: 15:00 makes the schedule draft, 6:00 the
-# completion draft plus the schedule draft when an EMERGENCY job is waiting.
+# Unset, the slot decides: 15:00 makes the schedule draft, 16:00 the
+# completion draft, 6:00 a catch-up completion draft (stops finished after 4pm)
+# plus the schedule draft when an EMERGENCY job is waiting.
 DRAFTS_ARG = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--drafts=")), None)
 
 
@@ -1166,8 +1170,9 @@ def send_email(subject, html_body, plain_body, xlsx_bytes, xlsx_filename):
 #   3pm run: "jobs ready to schedule" to the ops manager, listing every FW
 #            ticket that is not on Jon's schedule yet. Also on the 6:45am run
 #            when an EMERGENCY job is waiting.
-#   6:45am run: "Completed:" to the City for the repairs Jon worked since the
-#            last run, one table row per repair, each backed by a completed
+#   4pm run (and a 6:45am catch-up for stops finished after 4pm):
+#            "Completed:" to the City for the repairs Jon worked since the
+#            last run, one bullet per repair, each backed by a completed
 #            CompanyCam checklist. Each checklist's PDF is built from the
 #            CompanyCam API (fw_checklist_pdf.py) and attached to the draft; a
 #            job whose PDF fails falls back to the queue below, exported by a
@@ -1363,7 +1368,8 @@ def worked_repairs(rows, state, now):
     """Repair tickets Jon worked since the watermark (plus earlier ones still
     pending a checklist), minus those already drafted. Worked = a time entry
     with hours, or a visit dated in the window (before today: a visit dated
-    today has not happened yet at 6:45am). Returns [(row, ticket, date)]."""
+    today counts only through its time entries, since at 4pm the rest of
+    the day's visits may not have happened). Returns [(row, ticket, date)]."""
     today = now.astimezone(CENTRAL).date()
     wm = parse_dt(state["watermark"])
     wm_date = wm.astimezone(CENTRAL).date()
@@ -1452,23 +1458,20 @@ def wo_po_for(r):
 
 def completion_draft(jobs, greeting):
     """jobs: [{address, po, date}]. The City wants the PO only, not the work
-    order number (owner's instruction, 2026-12-04)."""
+    order number (owner's instruction, 2026-12-04). One bullet per job, not a
+    table (Evelin, 2026-12-09)."""
     if len(jobs) == 1:
         j = jobs[0]
         subject = f"Completed: {j['address']}, PO {j['po']}"
     else:
         subject = f"Completed: {len(jobs)} Irrigation Work Orders, Completion Pictures Attached"
-    cell = "border:1px solid #000;padding:4px 10px"
-    head = "".join(f"<th style=\"{cell};text-align:left\">{h}</th>"
-                   for h in ("Address", "PO", "Date completed"))
-    body = "".join("<tr>" + "".join(f"<td style=\"{cell}\">{escape(str(x))}</td>"
-                                    for x in (j["address"], j["po"], f"{j['date']:%m/%d/%Y}"))
-                   + "</tr>" for j in jobs)
+    items = "".join(f"<li>{escape(str(j['address']))}, PO {escape(str(j['po']))}, "
+                    f"completed {j['date']:%m/%d/%Y}</li>" for j in jobs)
     html = ("<html><body style=\"font-family:Arial,sans-serif;font-size:14px\">"
             f"<p>Hello {escape(greeting)},</p>"
             "<p>The irrigation repairs below have been completed. The completion pictures for each "
             "address are attached for your records.</p>"
-            f"<table style=\"border-collapse:collapse;border:1px solid #000\"><tr>{head}</tr>{body}</table>"
+            f"<ul>{items}</ul>"
             "</body></html>")
     return subject, html
 
@@ -2028,7 +2031,8 @@ def main(run):
     elif FORCE or DRY_RUN:
         which = set()
     else:
-        which = {15: {"schedule", "invoice"}, 6: {"completion", "emergency"}}.get(slot_hour, set())
+        which = {15: {"schedule", "invoice"}, 16: {"completion"},
+                 6: {"completion", "emergency"}}.get(slot_hour, set())
     draft_errors = run_drafts(api, rows, which) if which and not DRY_RUN else []
     xlsx_bytes, summary = build_xlsx(rows, generated)
     subject, html, plain = build_email(rows, summary, generated)

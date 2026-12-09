@@ -4,10 +4,10 @@ name: FW Irrigation Tracker
 #
 # GitHub drops scheduled runs in this repo (see fw-irrigation-monitor.yml),
 # so cron-job.org POSTs workflow_dispatch with body {"ref":"main"} at 6:45
-# and 15:00 America/Chicago, Mon-Fri (two jobs, one per time). Do not rename this file: the POST
+# 15:00 and 16:00 America/Chicago, Mon-Fri (three jobs, one per time). Do not rename this file: the POST
 # targets it by filename and a rename 404s silently.
 #
-# The cron below is a BACKSTOP at 6:55 and 15:20 Central, after the dispatcher. The script sends
+# The cron below is a BACKSTOP at 6:55, 15:20 and 16:20 Central, after the dispatcher. The script sends
 # once per slot (recorded in Supabase), so whichever run comes second skips.
 # Each slot has a CDT and a CST UTC time; the Central-hour guard drops the
 # wrong one.
@@ -18,10 +18,11 @@ on:
     - cron: '55 12 * * 1-5'
     - cron: '20 20 * * 1-5'
     - cron: '20 21 * * 1-5'
+    - cron: '20 22 * * 1-5'
   workflow_dispatch:
     inputs:
       force_send:
-        description: 'Send now, outside the 6:45am/3pm Central slots (does not count as the slot send)'
+        description: 'Send now, outside the 6:45am/3pm/4pm Central slots (does not count as the slot send)'
         required: false
         type: boolean
         default: false
@@ -31,7 +32,7 @@ on:
         type: boolean
         default: false
       drafts:
-        description: 'Outlook drafts to create with force_send (auto = by slot: 3pm schedule, 6:45am completion)'
+        description: 'Outlook drafts to create with force_send (auto = by slot: 3pm schedule, 4pm and 6:45am completion)'
         required: false
         type: choice
         options: [auto, none, schedule, completion, invoice, 'schedule,completion', 'schedule,invoice']
