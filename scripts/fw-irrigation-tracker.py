@@ -788,13 +788,20 @@ def build_rows(api):
             "Repair Override $": round(actual - est_assess.get(oid_m, 0), 2) if actual is not None else None,
             "T&M Calc $": round(tm_calc, 2) if ts else None,
             "Override $": tm_override,
-            "Invoice #": ", ".join(str(i["InvoiceNumber"]) for i in bill_invs),
-            "Invoice Date": day(bill_invs[-1]["InvoiceDate"]) if bill_invs else None,
+            # A job billed on separate assessment and repair invoices lists
+            # each one with its amount and date (owner's request, 2026-12-10).
+            "Invoice #": (", ".join(str(i["InvoiceNumber"]) for i in bill_invs) if len(bill_invs) < 2
+                          else "Separate invoices: " + "; ".join(
+                              f"{i['InvoiceNumber']} ${i.get('Amount') or 0:,.2f} {day(i['InvoiceDate']):%m/%d}"
+                              for i in sorted(bill_invs, key=lambda i: i["InvoiceDate"]))),
+            "Invoice Date": max(day(i["InvoiceDate"]) for i in bill_invs) if bill_invs else None,
             "Invoiced $": round(sum(i.get("Amount") or 0 for i in bill_invs), 2) if bill_invs else None,
             "Invoice Email Status": ", ".join(sorted({i.get("EmailStatus") or "" for i in bill_invs})),
             "Balance $": round(sum(i.get("AmountRemaining") or 0 for i in bill_invs), 2) if bill_invs else None,
             # Days since the latest invoice while a balance is still owed.
-            "Days Outstanding": ((today - day(bill_invs[-1]["InvoiceDate"])).days
+            # Age of the oldest invoice still owed.
+            "Days Outstanding": ((today - min(day(i["InvoiceDate"]) for i in bill_invs
+                                              if (i.get("AmountRemaining") or 0) > 0.005)).days
                                  if bill_invs and sum(i.get("AmountRemaining") or 0 for i in bill_invs) > 0.005
                                  else None),
             "Needs Attention": "; ".join(flags),
