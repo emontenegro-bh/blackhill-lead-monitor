@@ -682,7 +682,7 @@ def step_invoices(ctx):
     fw_invoice_numbers = {t.get("InvoiceNumber") for _, _, t in ctx.fw_tickets().values() if t.get("InvoiceNumber")}
     lines = []
     for i in sorted(invs, key=lambda i: i["InvoiceNumber"]):
-        row = next((r for r in rows if str(i["InvoiceNumber"]) in [x.strip() for x in (r.get("Invoice #") or "").split(",")]), None)
+        row = next((r for r in rows if str(i["InvoiceNumber"]) in re.findall(r"(?<![\d,$.])\d{4,}(?!\d|[,.]\d)", r.get("Invoice #") or "")), None)
         tied = "tied to an FW ticket" if i["InvoiceNumber"] in fw_invoice_numbers else "not tied to an FW ticket"
         lines.append(f"Invoice {i['InvoiceNumber']}: {money(i.get('Amount') or 0)}"
                      f"{' ' + job_label(row) if row else ''}, email {i.get('EmailStatus') or 'unknown'}, {tied}")
