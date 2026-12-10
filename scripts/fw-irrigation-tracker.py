@@ -1833,6 +1833,8 @@ def invoice_draft(ready):
             "<p>These Fort Worth irrigation jobs are ready to invoice. Invoice both the "
             "assessment and the repair on each one; the totals below are what Aspire should "
             "bill.</p>"
+            "<p><b>Use the invoice layout \"FW Irrigation Invoice\"</b> (rates to 4 decimals, "
+            "so quantity x rate matches each line).</p>"
             + (f"<table style=\"border-collapse:collapse;border:1px solid #000\"><tr>{head}</tr>{body}</table>"
                if ready else "<p>None</p>")
             + "</body></html>")
