@@ -1592,6 +1592,112 @@ def upsert_schedule_draft(token, subject, html):
     return new
 
 
+# --- Completion de-duplication against irrigation@ Sent Items and Drafts ---
+
+DEDUPE_DAYS = 14
+_STREET_SUFFIX = {"st", "street", "ave", "avenue", "dr", "drive", "ln", "lane", "blvd", "boulevard",
+                  "rd", "road", "ct", "court", "way", "pl", "place", "trl", "trail", "cir", "circle",
+                  "pkwy", "parkway", "hwy", "highway"}
+
+
+def _norm_text(s):
+    s = re.sub(r"<[^>]+>", " ", s or "")
+    s = s.replace("&nbsp;", " ").replace("&amp;", "&")
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def address_key(address):
+    """Street number + street name, lowercased, suffix and city dropped."""
+    seg = _norm_text(str(address or "").split(",")[0])
+    seg = re.sub(r"[.#]", "", seg)
+    toks = seg.split()
+    while len(toks) > 2 and toks[-1] in _STREET_SUFFIX:
+        toks.pop()
+    return " ".join(toks)
+
+
+def job_in_text(job, text):
+    """True when a normalized mail text mentions the job's PO or street address."""
+    po = _norm_text(str(job.get("po") or ""))
+    if len(po) >= 4 and re.search(r"(?<![a-z0-9])" + re.escape(po) + r"(?![a-z0-9])", text):
+        return True
+    key = address_key(job.get("address"))
+    return bool(key) and len(key.split()) >= 2 and key in re.sub(r"[.#]", "", text)
+
+
+def fetch_completion_mail(token, folder, since_iso, date_field):
+    """Messages in `folder` (sentitems or drafts) since `since_iso` whose subject starts
+    with "Completed:". Returns [(id, normalized subject+body text)]. Raises on failure."""
+    path = (f"/users/{COMPLETION_MAILBOX}/mailFolders/{folder}/messages"
+            f"?$filter={date_field} ge {since_iso}&$select=id,subject,body,bodyPreview,{date_field}&$top=100")
+    out = []
+    while path:
+        _, page = graph_call(token, "GET", path)
+        if page is None:
+            raise RuntimeError(f"{folder} folder not found")
+        for m in page.get("value", []):
+            subj = (m.get("subject") or "").strip()
+            if subj.lower().startswith("completed:"):
+                body = (m.get("body") or {}).get("content") or m.get("bodyPreview") or ""
+                out.append((m.get("id"), _norm_text(subj + " " + body)))
+        nxt = page.get("@odata.nextLink")
+        path = nxt.split("/v1.0", 1)[1] if nxt else None
+    return out
+
+
+def dedupe_completions(token, jobs, own_draft_id, now):
+    """Split jobs into (kept, skipped). A job is skipped when a "Completed:" email sent in
+    the last DEDUPE_DAYS, or an unsent "Completed:" draft other than the tracker's own,
+    already names its PO or street address. A Graph read failure keeps the job (the
+    previous behaviour) and logs it."""
+    since = (now - timedelta(days=DEDUPE_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    texts = []
+    for folder, field in (("sentitems", "sentDateTime"), ("drafts", "createdDateTime")):
+        try:
+            texts += [t for i, t in fetch_completion_mail(token, folder, since, field)
+                      if not (folder == "drafts" and i == own_draft_id)]
+        except Exception as e:
+            log(f"Completion dedupe: could not read {folder} ({e}); continuing without it")
+    kept, skipped = [], []
+    for j in jobs:
+        (skipped if any(job_in_text(j, t) for t in texts) else kept).append(j)
+    log(f"Completion dedupe: {len(skipped)} job(s) already reported or drafted, skipped; {len(kept)} kept")
+    return kept, skipped
+
+
+def _job_to_state(j):
+    d = dict(j)
+    d["date"] = j["date"].isoformat()
+    return d
+
+
+def _job_from_state(d):
+    j = dict(d)
+    j["date"] = datetime.fromisoformat(d["date"]).date()
+    return j
+
+
+def carry_over_tracker_draft(token, state):
+    """(own_draft_id, carried_jobs): the tracker's previous completion draft and the jobs in
+    it, only while it is still an unsent draft."""
+    td = state.get("tracker_draft") or {}
+    old = td.get("id")
+    if not old:
+        return None, []
+    try:
+        status, msg = graph_call(token, "GET", f"/users/{COMPLETION_MAILBOX}/messages/{old}?$select=id,isDraft")
+    except Exception as e:
+        log(f"Completion: could not check previous tracker draft ({e}); leaving it")
+        return None, []
+    if status == 404 or not msg or not msg.get("isDraft"):
+        return None, []
+    try:
+        return old, [_job_from_state(d) for d in td.get("jobs", [])]
+    except Exception as e:
+        log(f"Completion: could not restore previous draft jobs ({e})")
+        return old, []
+
+
 def attach_pdf(token, message_id, file_name, pdf, mailbox=None):
     import base64
     mailbox = mailbox or DRAFT_MAILBOX
@@ -1940,6 +2046,16 @@ def run_drafts(api, rows, which, test=False):
                     seed_completion_state(rows, now)
                     return errors
             jobs, flags = plan_completions(rows, state, now)
+            own_draft, carried, skipped = None, [], []
+            try:
+                own_draft, carried = carry_over_tracker_draft(tok(), state)
+                have = {j["wt_id"] for j in jobs}
+                jobs = jobs + [j for j in carried if j["wt_id"] not in have]
+                if jobs:
+                    jobs, skipped = dedupe_completions(tok(), jobs, own_draft, now)
+                    jobs.sort(key=lambda j: (j["date"], j["address"]))
+            except Exception as e:      # flag and continue with the old behaviour
+                log(f"Completion dedupe failed ({e}); continuing without it")
             for r, t, note in flags:
                 r["Needs Attention"] = "; ".join(filter(None, [r["Needs Attention"], note]))
             if test:
@@ -1957,6 +2073,17 @@ def run_drafts(api, rows, which, test=False):
                     return errors
                 draft_id = create_draft(tok(), subject, html, city_to, COMPLETION_CC,
                                         mailbox=COMPLETION_MAILBOX)
+                # One tracker-owned draft: the new one replaces the old (create first so a
+                # failure leaves the old draft in place), then remember it for next run.
+                if own_draft:
+                    try:
+                        graph_call(tok(), "DELETE", f"/users/{COMPLETION_MAILBOX}/messages/{own_draft}")
+                    except Exception as e:
+                        log(f"Completion: could not delete previous tracker draft ({e})")
+                state["tracker_draft"] = {"id": draft_id, "jobs": [_job_to_state(j) for j in jobs]}
+                if db.is_configured():
+                    db.save_state(COMPLETION_STATE, dict(state, processed=sorted(
+                        set(state.get("processed", [])) | {j["wt_id"] for j in jobs} | {j["wt_id"] for j in skipped})))
                 # PDFs are built from the CompanyCam API and attached here. Only
                 # a job whose PDF fails goes to the queue for a manual export.
                 failed = attach_completion_pdfs(tok(), draft_id, jobs)
@@ -1988,9 +2115,15 @@ def run_drafts(api, rows, which, test=False):
                 for k in sorted(expired & flagged):
                     log(f"Completion: WT id {k} still has no usable checklist after {PENDING_DAYS} days; dropped")
                 pending = {k: first.get(k, today.isoformat()) for k in flagged - expired}
+                td = state.get("tracker_draft")
+                if td and not jobs and own_draft is None:
+                    td = None           # previous draft was sent or deleted
                 state = {"watermark": now.isoformat(),
-                         "processed": sorted(set(state.get("processed", [])) | {j["wt_id"] for j in jobs}),
+                         "processed": sorted(set(state.get("processed", [])) | {j["wt_id"] for j in jobs}
+                                             | {j["wt_id"] for j in skipped}),
                          "pending": pending}
+                if td:
+                    state["tracker_draft"] = td
                 db.save_state(COMPLETION_STATE, state)
         except Exception as e:
             log(f"Completion draft failed: {e}")
