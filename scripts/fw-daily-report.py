@@ -282,12 +282,9 @@ def step_completions(ctx):
     times = tracker.CTX.get("times", [])
     prev = ctx.prev
 
-    # A repair ticket reopened after its completion email was drafted.
-    for r in rows:
-        for t in r.get("_repair_t") or []:
-            if t["WorkTicketID"] in processed and t.get("WorkTicketStatusName") not in ("Complete", "Canceled"):
-                ctx.needs.append(f"WT #{t['WorkTicketNumber']} ({job_label(r)}) was reopened after its completion "
-                                 f"email was drafted ({t.get('WorkTicketStatusName')}); check whether the City was told")
+    # No "reopened" or "not marked complete" flags: Jon's mobile Complete only sets
+    # ReviewedDateTime and the status stays open until the office approves his time,
+    # so both checks fired on every finished job (Evelin, 2026-12-11).
 
     done, worked = [], []
     for r in rows:
@@ -318,7 +315,6 @@ def step_completions(ctx):
     for r, t in worked:
         lines.append(f"WT #{t['WorkTicketNumber']} {street(r['Address'])}: Jon logged time, ticket still open "
                      f"({t.get('WorkTicketStatusName')}), no completion email owed yet")
-        ctx.needs.append(f"WT #{t['WorkTicketNumber']} ({job_label(r)}): repair worked {prev:%m/%d}, ticket not marked complete")
     if not done and not worked:
         return Res(OK, f"No repairs completed yesterday ({prev:%a %m/%d}).")
     summary = f"{len(done)} repair(s) completed {prev:%a %m/%d}"
@@ -808,11 +804,13 @@ def section_drafts(ctx):
                 if FW_DRAFT_RE.search(m.get("subject") or "") and not (
                         box == EVELIN_BOX and ctx.schedule_made and (m.get("subject") or "") == tracker.SCHEDULE_SUBJECT):
                     mod = datetime.fromisoformat(m["lastModifiedDateTime"].replace("Z", "+00:00"))
+                    if (ctx.now - mod).days > 14:
+                        continue
                     out.append(f"Draft in {name}: \"{(m.get('subject') or '')[:90]}\" "
                                f"({(ctx.now - mod).days} day(s) old), not sent")
         except Exception as e:
             errs.append(f"❌ Could not read Drafts in {name}: {str(e)[:160]}")
-    if ctx.schedule_counts and (DRY_RUN or ctx.schedule_made):
+    if ctx.schedule_counts and sum(ctx.schedule_counts) and (DRY_RUN or ctx.schedule_made):
         a, r = ctx.schedule_counts
         out.insert(0, f"Draft to send: \"{tracker.SCHEDULE_SUBJECT}\" to Aaron ({a} assessment(s), {r} repair(s))"
                       + (" (dry run: would be in your Drafts)" if DRY_RUN and not ctx.schedule_made else ""))
@@ -857,7 +855,7 @@ def section_others(ctx):
             s = sent_on.get(r.get("_main_id"))
             when = f"proposal sent {tracker.day(s):%m/%d}, {(ctx.today - tracker.day(s)).days} day(s) ago" if s else "proposal send date not found"
             out.append(f"City PO pending: {job_label(r)} ({when})")
-    if ctx.schedule_counts:
+    if ctx.schedule_counts and sum(ctx.schedule_counts):
         a, r = ctx.schedule_counts
         out.append(f"Aaron: {a} assessment(s) and {r} repair(s) to schedule once you send his draft")
     return out
@@ -876,6 +874,62 @@ STEPS = [
     ("8. Inbox archive", step_archive),
     ("9. Aaron scheduling draft", step_schedule_draft),
 ]
+
+
+def brief(results, sections):
+    """(needs_you, others, money) for the short daily email. Evelin reads only what
+    needs her (2026-12-14: the full report was too long to read). The step detail
+    and "Needs a session" items are Claude's work list; they go to the log."""
+    res = {t.split(". ", 1)[-1]: r for t, r in results}
+    sec = dict(sections)
+    needs = list(sec.get("Waiting on you", []))
+    needs += [f"{t} could not run: {r.summary}" for t, r in res.items() if r.status == FAIL]
+    for t in ("Completion reports", "Pre-invoice check"):
+        r = res.get(t)
+        if r and r.status == BLOCKED:
+            needs.append(f"{t}: {r.summary}")
+    others, pos = [], []
+    for x in sec.get("Waiting on others", []):
+        (pos if x.startswith("City PO pending") else others).append(x)
+    if pos:
+        others.insert(0, f"City: {len(pos)} PO(s) pending on proposals already sent")
+    b = res.get("Brenda time verification")
+    if b and b.status == BLOCKED:
+        others = [x for x in others if not x.startswith("Brenda")]
+        others.insert(0, "Brenda: " + b.summary.replace("Waiting on Brenda: ", ""))
+    money_bits = []
+    r = res.get("Pre-invoice check")
+    m = r and re.match(r"(\d+) ready", r.summary)
+    if m:
+        money_bits.append(f"{m.group(1)} job(s) ready for Carlos to invoice")
+    r = res.get("Invoices")
+    m = r and re.search(r"(\d+) past due \(([^)]*)\)", r.summary)
+    if m and m.group(1) != "0":
+        money_bits.append(f"{m.group(1)} past due ({m.group(2)})")
+    return list(dict.fromkeys(needs)), list(dict.fromkeys(others)), "; ".join(money_bits)
+
+
+def render_brief_html(subject, needs, others, money_line):
+    css = "font-family:Arial,sans-serif;font-size:14px;color:#111"
+    ul = lambda xs: ("<ul style=\"margin:2px 0 10px 18px;padding:0\">"
+                     + "".join(f"<li>{escape(x)}</li>" for x in xs) + "</ul>")
+    h = [f"<html><body style=\"{css}\">"]
+    h.append("<p><b>Needs you</b></p>" + (ul(needs) if needs else "<p>Nothing today.</p>"))
+    if others:
+        h.append("<p><b>Waiting on others</b></p>" + ul(others))
+    if money_line:
+        h.append(f"<p style=\"color:#444\"><b>Money:</b> {escape(money_line)}</p>")
+    h.append("</body></html>")
+    return "".join(h)
+
+
+def render_brief_plain(subject, needs, others, money_line):
+    out = [subject, "", "Needs you"] + ([f"  - {x}" for x in needs] or ["  Nothing today."])
+    if others:
+        out += ["", "Waiting on others"] + [f"  - {x}" for x in others]
+    if money_line:
+        out += ["", f"Money: {money_line}"]
+    return "\n".join(out)
 
 
 def render_html(subject, results, sections, ctx, heading="Completed this morning"):
@@ -1044,19 +1098,25 @@ def main(run):
             items = [f"❌ {type(e).__name__}: {str(e)[:200]}"]
         sections.append((title, items))
 
-    subject = f"FW Irrigation daily report, {now_c:%a} {now_c.month}/{now_c.day}"
-    html = render_html(subject, results, sections, ctx)
+    needs, others, money_line = brief(results, sections)
+    n = len(needs)
+    subject = (f"FW {now_c:%a} {now_c.month}/{now_c.day}: "
+               + (f"{n} thing{'s' if n != 1 else ''} need{'' if n != 1 else 's'} you" if n else "nothing needs you"))
+    html = render_brief_html(subject, needs, others, money_line)
+    plain = render_brief_plain(subject, needs, others, money_line)
+    # The full step-by-step report stays in the run log for Claude's sessions.
+    print("\n" + render_plain(subject, results, sections, ctx, full=not IN_CI))
 
     if DRY_RUN:
         out = os.environ.get("TRACKER_OUT_DIR", "/tmp")
         path = os.path.join(out, f"fw-daily-report-{ctx.today:%Y-%m-%d}.html")
         with open(path, "w") as f:
             f.write(html)
-        print("\n" + render_plain(subject, results, sections, ctx, full=not IN_CI))
+        print("\n=== EMAIL ===\n" + plain)
         log(f"Dry run - wrote {path}")
         return
 
-    send_report(subject, html, render_plain(subject, results, sections, ctx))
+    send_report(subject, html, plain)
     if not FORCE:
         db.mark_processed(SCRIPT, f"{ctx.today:%Y-%m-%d}", note=subject)
     state = dict(ctx.state)
