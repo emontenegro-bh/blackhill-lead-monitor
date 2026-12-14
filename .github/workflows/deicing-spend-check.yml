@@ -1,0 +1,102 @@
+name: De-Icing Spend Check
+
+# One-shot check agreed 2026-12-04: Thursday 17 Dec 2026 (3 days after the 14 Dec go-live), email Evelin and Umair
+# the de-icing spend on Google and Bing since launch, with the 4-day forecast.
+#
+# GitHub drops scheduled runs under load, so there are four attempts that
+# morning (8:17, 8:47, 10:17, 12:17 CT). The first successful run sends the
+# email; later attempts see it in the run history and skip. The date guard stops
+# the same crons firing again on 17 Dec next year.
+
+on:
+  schedule:
+    - cron: '17 14 17 12 *'
+    - cron: '47 14 17 12 *'
+    - cron: '17 16 17 12 *'
+    - cron: '17 18 17 12 *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'normal | dry-run (build the email, send nothing)'
+        required: false
+        default: 'dry-run'
+
+concurrency:
+  group: deicing-spend-check
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Skip if already sent or outside the window
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$(TZ=America/Chicago date +%Y-%m-%d)" != "2026-12-17" ]; then
+            echo "Outside the one-shot date. Skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          done=$(gh api "repos/${{ github.repository }}/actions/workflows/deicing-spend-check.yml/runs?status=success&event=schedule&created=>=2026-12-17" --jq '.total_count')
+          if [ "${done:-0}" -gt 0 ]; then
+            echo "Already sent today. Skipping."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v6
+        if: steps.gate.outputs.run == 'true'
+
+      - uses: actions/setup-python@v6
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: pip install google-ads bingads
+
+      - name: Run spend check
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GOOGLE_ADS_DEVELOPER_TOKEN: ${{ secrets.GOOGLE_ADS_DEVELOPER_TOKEN }}
+          GOOGLE_ADS_CLIENT_ID: ${{ secrets.GOOGLE_ADS_CLIENT_ID }}
+          GOOGLE_ADS_CLIENT_SECRET: ${{ secrets.GOOGLE_ADS_CLIENT_SECRET }}
+          GOOGLE_ADS_REFRESH_TOKEN: ${{ secrets.GOOGLE_ADS_REFRESH_TOKEN }}
+          GOOGLE_ADS_LOGIN_CUSTOMER_ID: ${{ secrets.GOOGLE_ADS_LOGIN_CUSTOMER_ID }}
+          GOOGLE_ADS_CUSTOMER_ID: ${{ secrets.GOOGLE_ADS_CUSTOMER_ID }}
+          BING_ADS_DEVELOPER_TOKEN: ${{ secrets.BING_ADS_DEVELOPER_TOKEN }}
+          BING_ADS_CLIENT_ID: ${{ secrets.BING_ADS_CLIENT_ID }}
+          BING_ADS_CLIENT_SECRET: ${{ secrets.BING_ADS_CLIENT_SECRET }}
+          BING_ADS_REFRESH_TOKEN: ${{ secrets.BING_ADS_REFRESH_TOKEN }}
+          BING_ADS_CUSTOMER_ID: ${{ secrets.BING_ADS_CUSTOMER_ID }}
+          BING_ADS_ACCOUNT_ID: ${{ secrets.BING_ADS_ACCOUNT_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GMAIL_EMAIL: ${{ secrets.GMAIL_EMAIL }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: |
+          ARGS=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.event.inputs.mode }}" != "normal" ]; then
+            ARGS="--dry-run"
+          fi
+          python3 scripts/deicing-spend-check.py $ARGS
+
+  notify-failure:
+    needs: [check]
+    if: failure() || cancelled()
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      workflow_name: "De-Icing Spend Check"
+    secrets: inherit
