@@ -1,0 +1,38 @@
+name: FW Teams Outbox
+
+# Posts messages a local Claude session queued in Supabase (fw-teams-outbox) to
+# the FW Teams channel. The local session dispatches this right after queuing;
+# the schedule is a backstop in case a dispatch is lost.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,37 12-23 * * 1-5'
+
+concurrency:
+  group: fw-teams-outbox
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Post queued messages
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          FW_TEAMS_WEBHOOK_URL: ${{ secrets.FW_TEAMS_WEBHOOK_URL }}
+        run: python scripts/fw-teams-outbox.py
+
+  notify-failure:
+    needs: [deliver]
+    if: failure() || cancelled()
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      workflow_name: "FW Teams Outbox"
+    secrets: inherit
