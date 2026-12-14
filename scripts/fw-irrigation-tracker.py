@@ -1628,8 +1628,10 @@ def job_in_text(job, text):
 def fetch_completion_mail(token, folder, since_iso, date_field):
     """Messages in `folder` (sentitems or drafts) since `since_iso` whose subject starts
     with "Completed:". Returns [(id, normalized subject+body text)]. Raises on failure."""
+    # The $filter value has spaces; urllib rejects a raw space in a URL, so encode it.
+    flt = urllib.parse.quote(f"{date_field} ge {since_iso}")
     path = (f"/users/{COMPLETION_MAILBOX}/mailFolders/{folder}/messages"
-            f"?$filter={date_field} ge {since_iso}&$select=id,subject,body,bodyPreview,{date_field}&$top=100")
+            f"?$filter={flt}&$select=id,subject,body,bodyPreview,{date_field}&$top=100")
     out = []
     while path:
         _, page = graph_call(token, "GET", path)
