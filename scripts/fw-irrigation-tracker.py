@@ -1284,7 +1284,9 @@ def schedule_lists(api, rows):
         days = [d for d in visit_days.get(tid, []) if d]
         missed = ""
         if days:
-            if max(days) >= today or (ft.get("HoursAct") or 0) > 0:
+            # Jon's mobile Complete sets ReviewedDateTime; HoursAct stays 0 until the
+            # office accepts his time, so a reviewed ticket was worked, not missed.
+            if max(days) >= today or (ft.get("HoursAct") or 0) > 0 or ft.get("ReviewedDateTime"):
                 continue                      # on the schedule, or worked
             missed = f" (missed {max(days).month}/{max(days).day} visit, reschedule)"
         line = f"{r['Address']}, Opp #{r['_opp_no']}, WT {t['WorkTicketNumber']}" + missed
