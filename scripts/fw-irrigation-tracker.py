@@ -2264,7 +2264,10 @@ def main(run):
     elif FORCE or DRY_RUN:
         which = set()
     else:
-        which = {15: {"schedule", "invoice"}, 16: {"completion"},
+        # Aaron's scheduling list and Carlos's invoice list are drafted by the
+        # weekday login run now (Evelin, 2026-12-15); the 3pm run only emails
+        # the tracker. Run them by hand with --force --drafts=schedule,invoice.
+        which = {16: {"completion"},
                  6: {"completion", "emergency"}}.get(slot_hour, set())
     draft_errors = run_drafts(api, rows, which) if which and not DRY_RUN else []
     xlsx_bytes, summary = build_xlsx(rows, generated)
@@ -2280,6 +2283,14 @@ def main(run):
         log(f"Dry run - wrote {path}")
         return
 
+    if FORCE and which:
+        # A forced run that names drafts makes the drafts only; the tracker
+        # email stays on its own 3pm slot. The weekday login run uses this
+        # (force_send + drafts=schedule,invoice) for Aaron's and Carlos's lists.
+        log(f"Drafts only ({', '.join(sorted(which))}); no tracker email on a forced draft run")
+        if draft_errors:
+            raise RuntimeError("Draft step failed: " + "; ".join(draft_errors))
+        return
     if not FORCE and slot_hour not in EMAIL_HOURS:
         db.mark_processed("fw-irrigation-tracker", slot_key, note="drafts only, no email")
         log(f"Drafts done; the tracker email goes out only at {EMAIL_HOURS}")
