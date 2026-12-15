@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       drafts:
-        description: 'Outlook drafts to create with force_send (auto = by slot: 3pm schedule, 4pm and 6:45am completion)'
+        description: 'Outlook drafts to create with force_send, drafts only, no tracker email (auto = by slot: 4pm and 6:45am completion)'
         required: false
         type: choice
         options: [auto, none, schedule, completion, invoice, 'schedule,completion', 'schedule,invoice']
