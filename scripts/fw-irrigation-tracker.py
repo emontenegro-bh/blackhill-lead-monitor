@@ -1807,10 +1807,14 @@ def verified_time(tm):
 def expected_repair_amount(api, r):
     """(expected, aspire, detail) for the repair tickets of one row."""
     oid = r.get("_main_id")
+    tickets = r.get("_repair_t") or []
+    # Repair canceled (the City asked for the assessment only): nothing to
+    # bill on the repair, so the job goes to Carlos for the assessment alone.
+    if tickets and all(t.get("WorkTicketStatusName") == "Canceled" for t in tickets):
+        return 0.0, 0.0, "repair canceled; assessment only"
     rate = CTX.get("est_rate", {}).get(oid)
     if not rate:
         return None, None, "no labor rate on the estimate"
-    tickets = r.get("_repair_t") or []
     tids = [t["WorkTicketID"] for t in tickets]
     hours = labor = 0.0
     for tm in CTX.get("times", []):
