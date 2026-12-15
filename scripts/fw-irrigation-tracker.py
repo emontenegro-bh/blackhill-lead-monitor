@@ -1207,6 +1207,7 @@ INVOICE_TO = ["BranchAdmin@blackhilltx.com"]
 INVOICE_MAILBOX = DRAFT_MAILBOX   # Carlos's list is drafted in Evelin's mailbox (Evelin, 2026-11-30)
 INVOICE_SUBJECT = "FW Irrigation: jobs ready to invoice"
 INVOICE_STATE = "fw-invoice-draft"
+INVOICE_SUBJECT_KEY = "jobs ready to invoice"
 # Jobs whose parts differences Claude (or Evelin) reviewed and accepted:
 # {"<opp #>": "what was checked"}. Without an entry, any difference between
 # the estimate and what was allocated keeps the job off Carlos's list.
@@ -1962,6 +1963,63 @@ def invoice_draft(ready):
     return INVOICE_SUBJECT, html
 
 
+INVOICE_SENT_DAYS = 30        # how far back Sent Items is read for lists already handed to Carlos
+
+
+def opps_in_invoice_list(html):
+    """Opp numbers in the first column of a "jobs ready to invoice" email body:
+    the first cell of each table row that is a bare 3-6 digit number."""
+    out = set()
+    for row in re.findall(r"<tr\b.*?</tr>", html or "", re.I | re.S):
+        m = re.search(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", row, re.I | re.S)
+        cell = re.sub(r"<[^>]+>|&nbsp;", " ", m.group(1)).strip() if m else ""
+        if re.fullmatch(r"\d{3,6}", cell):
+            out.add(cell)
+    return out
+
+
+def sent_invoice_opps(token, now):
+    """Opp numbers already on a "jobs ready to invoice" email Evelin SENT to Carlos
+    in the last INVOICE_SENT_DAYS. $filter is by date only (Graph has no substring
+    filter on subject and $search ignores the folder); subject and recipient are
+    matched here. Raises on any Graph failure so the caller can skip drafting."""
+    since = (now - timedelta(days=INVOICE_SENT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    flt = urllib.parse.quote(f"sentDateTime ge {since}")
+    path = (f"/users/{INVOICE_MAILBOX}/mailFolders/sentitems/messages"
+            f"?$filter={flt}&$select=id,subject,body,toRecipients,sentDateTime&$top=100")
+    want = {a.lower() for a in INVOICE_TO}
+    out, seen = set(), 0
+    while path:
+        _, page = graph_call(token, "GET", path)
+        if page is None:
+            raise RuntimeError("sentitems folder not found")
+        for m in page.get("value", []):
+            seen += 1
+            if INVOICE_SUBJECT_KEY not in (m.get("subject") or "").lower():
+                continue
+            to = {((r.get("emailAddress") or {}).get("address") or "").lower()
+                  for r in m.get("toRecipients") or []}
+            if to & want:
+                out |= opps_in_invoice_list((m.get("body") or {}).get("content"))
+        nxt = page.get("@odata.nextLink")
+        path = nxt.split("/v1.0", 1)[1] if nxt else None
+    log(f"Invoice dedupe: read {seen} sent message(s) from the last {INVOICE_SENT_DAYS} days; "
+        f"{len(out)} opp(s) already handed to Carlos")
+    return out
+
+
+def delete_own_invoice_draft(token):
+    """Remove the tracker's own unsent invoice draft (it only lists jobs already sent)."""
+    old = db.load_state(INVOICE_STATE, {}).get("message_id")
+    if not old:
+        return
+    status, msg = graph_call(token, "GET", f"/users/{INVOICE_MAILBOX}/messages/{old}?$select=id,isDraft")
+    if status != 404 and msg and msg.get("isDraft"):
+        graph_call(token, "DELETE", f"/users/{INVOICE_MAILBOX}/messages/{old}")
+        db.save_state(INVOICE_STATE, {})
+        log("Invoice draft: deleted the tracker's stale draft (every job on it was already sent)")
+
+
 def upsert_invoice_draft(token, subject, html):
     import hashlib
     digest = hashlib.sha256((subject + html).encode()).hexdigest()
@@ -2027,12 +2085,37 @@ def run_drafts(api, rows, which, test=False):
             if not ready:
                 log("Invoice draft: nothing ready to invoice")
             else:
-                subject, html = invoice_draft(ready)
-                if test:
-                    print(f"\n=== DRAFT (not created) ===\nTo: {', '.join(INVOICE_TO)}\n"
-                          f"Subject: {subject}\n\n{strip_tags(html)}")
+                # The tracker only knows its own state; a list Evelin already sent
+                # Carlos by hand (Sent Items) must not be drafted again. If Sent
+                # Items cannot be read, draft nothing: a missed run is cheaper
+                # than a duplicate list. Aspire invoices are already excluded
+                # upstream (a job with a non-void invoice is never stage 10).
+                try:
+                    sent = sent_invoice_opps(tok(), now)
+                except Exception as e:
+                    log(f"Invoice draft SKIPPED: could not read Sent Items ({e}); "
+                        f"not drafting rather than risk duplicates")
+                    errors.append(f"invoice draft skipped, Sent Items unreadable: {e}")
+                    sent = None
+                if sent is not None:
+                    fresh = [r for r in ready if str(r["Opp #"]) not in sent]
+                    for r in ready:
+                        if str(r["Opp #"]) in sent:
+                            log(f"Invoice draft: opp {r['Opp #']} already sent to Carlos, skipped")
+                    ready = fresh
+                if sent is None:
+                    pass
+                elif not ready:
+                    log("Invoice draft: every ready job was already sent to Carlos; nothing to draft")
+                    if not test:
+                        delete_own_invoice_draft(tok())
                 else:
-                    upsert_invoice_draft(tok(), subject, html)
+                    subject, html = invoice_draft(ready)
+                    if test:
+                        print(f"\n=== DRAFT (not created) ===\nTo: {', '.join(INVOICE_TO)}\n"
+                              f"Subject: {subject}\n\n{strip_tags(html)}")
+                    else:
+                        upsert_invoice_draft(tok(), subject, html)
         except Exception as e:
             log(f"Invoice draft failed: {e}")
             errors.append(f"invoice draft: {e}")
