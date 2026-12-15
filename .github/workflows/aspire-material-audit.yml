@@ -4,8 +4,7 @@ on:
   schedule:
     # 8am Central year-round: 13:00 UTC during CDT, 14:00 UTC during CST.
     # Script's local-time guard skips the wrong one so only one email fires.
-    - cron: '0 13 * * 1'
-    - cron: '0 14 * * 1'
+    - cron: '7 13 * * 1'
   workflow_dispatch:
     inputs:
       force_send:

@@ -13,13 +13,13 @@ A job is flagged when:
 
 If no jobs are flagged, no email is sent.
 
-Cron runs at both 13:00 UTC and 14:00 UTC Monday; this script only sends when
-local Chicago time hour == 8, giving 8am Central year-round through DST.
+One Monday cron (13:00 UTC). GitHub starts it hours late, often on Tuesday,
+so there is no hour guard: the old two-cron + "hour == 8" guard let BOTH runs
+send whenever the lag pushed them past Monday (duplicates on 2026-12-15).
 
 Usage:
   python3 aspire-material-audit.py              # Run audit
   python3 aspire-material-audit.py --test       # Test API + email auth
-  python3 aspire-material-audit.py --force      # Skip 8am Central guard
   python3 aspire-material-audit.py --dry-run    # Run audit but don't send email
 """
 
@@ -695,13 +695,6 @@ def send_email(subject, html_body, plain_body, xlsx_bytes, xlsx_filename):
 
 def main():
     log("Aspire Material Audit starting")
-
-    # 8am Central guard (when running on cron with two UTC times)
-    if not FORCE and not TEST_MODE:
-        central_now = datetime.now(ZoneInfo("America/Chicago"))
-        if central_now.weekday() == 0 and central_now.hour != 8:
-            log(f"Skipping - current Central hour is {central_now.hour:02d}, only run at 08")
-            sys.exit(0)
 
     config = load_config()
     if not config:
