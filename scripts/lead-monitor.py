@@ -699,10 +699,108 @@ def reconcile_pending_web_forms(config, state):
         if found:
             log(f"  Safety net: {who} reached WhatConverts; dropping, no duplicate alert")
             continue
-        log(f"  Safety net: {who} never reached WhatConverts after {age_min:.0f}m -- alerting")
-        notify_new_lead(config, lead)
-        send_teams_notification(lead)
+        log(f"  Safety net: {who} never reached WhatConverts after {age_min:.0f}m")
+        _safety_net_handle(config, lead, who)
     state["pending_web_forms"] = keep
+
+
+_WC_MODULE = None
+
+
+def _wc_spam_check(lead):
+    """Run the WhatConverts path's own spam filter on a parked web form.
+
+    The safety net used to stop at an email because creating CRM records here
+    would have bypassed that filter (imane syano, 2026-04-22). So it now runs
+    the SAME filter -- is_spam_lead() in whatconverts-lead-monitor.py, rules +
+    structural checks + the LLM check -- on a WhatConverts-shaped copy of the
+    lead. Returns (is_spam, reason), or (None, error) if the check could not run.
+    """
+    global _WC_MODULE
+    try:
+        if _WC_MODULE is None:
+            import importlib.util
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "whatconverts-lead-monitor.py")
+            spec = importlib.util.spec_from_file_location("wc_lead_monitor", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _WC_MODULE = mod
+        traffic = (lead.get("traffic_source") or "").lower()
+        if "msclkid" in traffic or "bing" in traffic:
+            src, med = "bing", "cpc"
+        elif "gclid" in traffic or "google" in traffic:
+            src, med = "google", "cpc"
+        else:
+            src, med = "", ""
+        name = f"{lead.get('first_name', '')} {lead.get('last_name', '')}".strip()
+        wc_shaped = {
+            "lead_type": "Web Form",
+            "spam": False,
+            "contact_name": name,
+            "contact_email_address": lead.get("email", ""),
+            "contact_phone_number": lead.get("phone", ""),
+            "lead_source": src,
+            "lead_medium": med,
+            "state": "",
+            "additional_fields": {
+                "Name": name,
+                "Email": lead.get("email", ""),
+                "Contact No": lead.get("phone", ""),
+                "Address": lead.get("address", ""),
+                "City": lead.get("city", ""),
+                "What Type Of Service Do You Need?": lead.get("service_interest", ""),
+                "Anything else you would like to share?": lead.get("message", ""),
+            },
+        }
+        return _WC_MODULE.is_spam_lead(wc_shaped)
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+
+def _safety_net_handle(config, lead, who):
+    """A web form WhatConverts never received: spam-check it, then file it.
+
+    Clean -> Aspire + HubSpot, same scripts and order as the main path.
+    Spam -> no CRM records; one email saying what was held and why, so a
+    false positive is still visible and can be entered by hand.
+    Check failed -> no CRM records (fail closed), email as before.
+    """
+    is_spam, reason = _wc_spam_check(lead)
+    if is_spam is None:
+        log(f"  Safety net: spam check failed ({reason}); alerting only, no CRM records")
+        notify_new_lead(config, lead, note=(
+            "WEBSITE FORM MISSED BY WHATCONVERTS. The spam check could not run "
+            f"({reason}), so this lead was NOT added to Aspire or HubSpot. "
+            "If it is real, enter it by hand."))
+        send_teams_notification(lead)
+        return
+    if is_spam:
+        log(f"  Safety net: {who} held as spam ({reason}); no CRM records")
+        save_lead_file(lead, "spam")
+        notify_new_lead(config, lead, subject_prefix="[Held as spam] ", note=(
+            "WEBSITE FORM MISSED BY WHATCONVERTS, HELD AS SPAM: "
+            f"{reason}. It was NOT added to Aspire or HubSpot. If it is a real "
+            "customer, enter it by hand."))
+        return
+    # Attribution: the form's click id is the only source we have, since
+    # WhatConverts never saw it. Unknown stays unset (Aspire default applies).
+    traffic = (lead.get("traffic_source") or "").lower()
+    if not lead.get("lead_source_aspire"):
+        if "msclkid" in traffic:
+            lead["lead_source_aspire"] = "Bing Ads"
+        elif "gclid" in traffic:
+            lead["lead_source_aspire"] = "Google Ads"
+    lead.setdefault("attribution_note",
+                    "Website form never reached WhatConverts; created by the lead-monitor safety net.")
+    aspire_id = create_aspire_contact(config, lead)
+    lead["_aspire_status"] = aspire_id or "not_created"
+    hubspot_id = create_hubspot_contact(config, lead)
+    log(f"  Safety net: {who} passed spam check; Aspire={aspire_id} HubSpot={hubspot_id}")
+    notify_new_lead(config, lead, aspire_id=aspire_id, hubspot_id=hubspot_id, note=(
+        "Website form missed by WhatConverts. Passed the spam check and was "
+        "added to Aspire and HubSpot by the safety net."))
+    send_teams_notification(lead, aspire_id=aspire_id, hubspot_id=hubspot_id)
 
 
 def _is_web_form_email(message):
@@ -1669,7 +1767,8 @@ def send_notification(config, subject, body, recipients):
         log(f"  ERROR: Gmail SMTP notification failed: {e}")
 
 
-def notify_new_lead(config, lead, aspire_id=None, hubspot_id=None, mailchimp_status=None):
+def notify_new_lead(config, lead, aspire_id=None, hubspot_id=None, mailchimp_status=None,
+                    note=None, subject_prefix=""):
     """Notify owners of a new legitimate lead."""
     recipients = config["notifications"].get("lead_recipients", [])
     if not recipients:
@@ -1678,11 +1777,13 @@ def notify_new_lead(config, lead, aspire_id=None, hubspot_id=None, mailchimp_sta
     name = f"{lead.get('first_name', '')} {lead.get('last_name', '')}".strip() or "Unknown"
     service = lead.get("service_interest", "General Inquiry")
 
-    subject = f"New Web Lead: {name} - {service}"
+    subject = f"{subject_prefix}New Web Lead: {name} - {service}"
 
-    hubspot_line = f"HubSpot: {hubspot_id}" if hubspot_id else "HubSpot: Not configured"
-    aspire_line = f"Aspire Contact ID: {aspire_id}" if aspire_id else "Aspire: Not configured"
-    mc_line = f"Mailchimp: {mailchimp_status}" if mailchimp_status else "Mailchimp: Not configured"
+    # "Not created" rather than the old "Not configured": the safety net below
+    # sends this with no CRM ids, and "Not configured" read as a setup fault.
+    hubspot_line = f"HubSpot: {hubspot_id}" if hubspot_id else "HubSpot: Not created"
+    aspire_line = f"Aspire Contact ID: {aspire_id}" if aspire_id else "Aspire: Not created"
+    mc_line = f"Mailchimp: {mailchimp_status}" if mailchimp_status else "Mailchimp: Not added"
 
     body = f"""New Web Form Lead
 {'=' * 45}
@@ -1706,6 +1807,8 @@ Source: {source_label(lead)}
 Email subject: {lead.get('original_subject', '')}
 Received: {lead.get('received_at', '')}
 """
+    if note:
+        body = f"{note}\n\n{body}"
     send_notification(config, subject, body, recipients)
 
 
