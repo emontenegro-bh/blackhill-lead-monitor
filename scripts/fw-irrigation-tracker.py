@@ -1208,6 +1208,12 @@ INVOICE_MAILBOX = DRAFT_MAILBOX   # Carlos's list is drafted in Evelin's mailbox
 INVOICE_SUBJECT = "FW Irrigation: jobs ready to invoice"
 INVOICE_STATE = "fw-invoice-draft"
 INVOICE_SUBJECT_KEY = "jobs ready to invoice"
+# Weekly past-due list to Carlos (Evelin, 2026-12-16). Monday lists every past-due
+# invoice; Tue-Fri lists only ones not on a past-due email already SENT since that
+# Monday. Same recipient and mailbox as the invoice list; never sent by the tracker.
+PASTDUE_SUBJECT = "FW Irrigation: past due invoices"
+PASTDUE_SUBJECT_KEY = "past due invoices"
+PASTDUE_STATE = "fw-pastdue-draft"
 # Jobs whose parts differences Claude (or Evelin) reviewed and accepted:
 # {"<opp #>": "what was checked"}. Without an entry, any difference between
 # the estimate and what was allocated keeps the job off Carlos's list.
@@ -2041,6 +2047,119 @@ def upsert_invoice_draft(token, subject, html):
     return new
 
 
+def pastdue_since(now_central):
+    """Start (UTC) of the most recent Monday, Central. On a Monday that is today,
+    so a Monday run sees no earlier send as covering its list."""
+    monday = (now_central - timedelta(days=now_central.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    return monday.astimezone(timezone.utc)
+
+
+def pastdue_rows(rows):
+    return [r for r in rows if r.get("Stage") == PAST_DUE_LABEL and r.get("Opp #")]
+
+
+def pastdue_draft(items):
+    """Table's first column is the Opp # so the Sent Items dedupe can parse it."""
+    cell = "border:1px solid #000;padding:4px 10px"
+    cols = ("Opp #", "Address", "Invoice #", "Invoice date", "Amount owed",
+            f"Days outstanding (terms are {INVOICE_DUE_DAYS})", "Days past due")
+
+    def vals(r):
+        out = r.get("Days Outstanding")
+        d = r.get("Invoice Date")
+        bal = r.get("Balance $")
+        return (r["Opp #"], r["Address"], r.get("Invoice #") or "",
+                f"{d:%m/%d/%Y}" if d else "",
+                f"${bal:,.2f}" if bal is not None else "",
+                out if out is not None else "",
+                max(out - INVOICE_DUE_DAYS, 0) if out is not None else "")
+    head = "".join(f"<th style=\"{cell};text-align:left\">{h}</th>" for h in cols)
+    body = "".join("<tr>" + "".join(f"<td style=\"{cell}\">{escape(str(x))}</td>" for x in vals(r)) + "</tr>"
+                   for r in items)
+    html = ("<html><body style=\"font-family:Arial,sans-serif;font-size:14px\">"
+            "<p>Hi Carlos,</p>"
+            "<p>Please follow up with the City on these past due Fort Worth irrigation invoices.</p>"
+            f"<table style=\"border-collapse:collapse;border:1px solid #000\"><tr>{head}</tr>{body}</table>"
+            "</body></html>")
+    return PASTDUE_SUBJECT, html
+
+
+def sent_pastdue_opps(token, since_utc):
+    """Opp numbers on a past-due email SENT to Carlos since since_utc. Subject and
+    recipient matched here (Graph has no substring filter). Raises on any Graph
+    failure so the caller can skip drafting."""
+    since = since_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    flt = urllib.parse.quote(f"sentDateTime ge {since}")
+    path = (f"/users/{INVOICE_MAILBOX}/mailFolders/sentitems/messages"
+            f"?$filter={flt}&$select=id,subject,body,toRecipients,sentDateTime&$top=100")
+    want = {a.lower() for a in INVOICE_TO}
+    out, seen = set(), 0
+    while path:
+        _, page = graph_call(token, "GET", path)
+        if page is None:
+            raise RuntimeError("sentitems folder not found")
+        for m in page.get("value", []):
+            seen += 1
+            if PASTDUE_SUBJECT_KEY not in (m.get("subject") or "").lower():
+                continue
+            to = {((r.get("emailAddress") or {}).get("address") or "").lower()
+                  for r in m.get("toRecipients") or []}
+            if to & want:
+                out |= opps_in_invoice_list((m.get("body") or {}).get("content"))
+        nxt = page.get("@odata.nextLink")
+        path = nxt.split("/v1.0", 1)[1] if nxt else None
+    log(f"Past-due dedupe: read {seen} sent message(s) since {since}; "
+        f"{len(out)} opp(s) already sent to Carlos this week")
+    return out
+
+
+def delete_own_pastdue_draft(token):
+    old = db.load_state(PASTDUE_STATE, {}).get("message_id")
+    if not old:
+        return
+    status, msg = graph_call(token, "GET", f"/users/{INVOICE_MAILBOX}/messages/{old}?$select=id,isDraft")
+    if status != 404 and msg and msg.get("isDraft"):
+        graph_call(token, "DELETE", f"/users/{INVOICE_MAILBOX}/messages/{old}")
+        log("Past-due draft: deleted the tracker's stale draft (nothing new to send)")
+    db.save_state(PASTDUE_STATE, {})
+
+
+def upsert_pastdue_draft(token, subject, html):
+    import hashlib
+    digest = hashlib.sha256((subject + html).encode()).hexdigest()
+    st = db.load_state(PASTDUE_STATE, {})
+    old = st.get("message_id")
+    if old:
+        status, msg = graph_call(token, "GET", f"/users/{INVOICE_MAILBOX}/messages/{old}?$select=id,isDraft")
+        if status != 404 and msg and msg.get("isDraft"):
+            if st.get("hash") != digest:
+                graph_call(token, "PATCH", f"/users/{INVOICE_MAILBOX}/messages/{old}", {
+                    "subject": subject, "body": {"contentType": "HTML", "content": html},
+                    "toRecipients": _recips(INVOICE_TO)})
+                db.save_state(PASTDUE_STATE, {"message_id": old, "hash": digest})
+                log("Past-due draft updated in place")
+            return old
+    new = create_draft(token, subject, html, INVOICE_TO, [], mailbox=INVOICE_MAILBOX)
+    db.save_state(PASTDUE_STATE, {"message_id": new, "hash": digest})
+    log("Past-due draft created")
+    return new
+
+
+def pastdue_items(token, rows, now_central):
+    """Rows to put on the past-due draft, or None if Sent Items could not be read
+    (draft nothing). Monday: every past-due invoice. Tue-Fri: only those not on a
+    past-due email already sent since Monday."""
+    due = pastdue_rows(rows)
+    if now_central.weekday() == 0 or not due:
+        return due
+    sent = sent_pastdue_opps(token, pastdue_since(now_central))
+    for r in due:
+        if str(r["Opp #"]) in sent:
+            log(f"Past-due draft: opp {r['Opp #']} already sent to Carlos this week, skipped")
+    return [r for r in due if str(r["Opp #"]) not in sent]
+
+
 def seed_completion_state(rows, now):
     """Mark every repair worked so far as handled and start the window now,
     so the first live run does not re-draft jobs already emailed by hand."""
@@ -2051,7 +2170,7 @@ def seed_completion_state(rows, now):
 
 
 def run_drafts(api, rows, which, test=False):
-    """which: subset of {"schedule", "completion", "emergency"}. Returns a list
+    """which: subset of {"schedule", "invoice", "completion", "emergency", "pastdue"}. Returns a list
     of errors; per-draft failures do not stop the tracker email."""
     now = datetime.now(timezone.utc)
     errors, token = [], None
@@ -2119,6 +2238,32 @@ def run_drafts(api, rows, which, test=False):
         except Exception as e:
             log(f"Invoice draft failed: {e}")
             errors.append(f"invoice draft: {e}")
+
+    if "pastdue" in which:
+        try:
+            try:
+                items = pastdue_items(tok(), rows, datetime.now(CENTRAL))
+            except Exception as e:
+                log(f"Past-due draft SKIPPED: could not read Sent Items ({e}); "
+                    f"not drafting rather than risk duplicates")
+                errors.append(f"past-due draft skipped, Sent Items unreadable: {e}")
+                items = None
+            if items is None:
+                pass
+            elif not items:
+                log("Past-due draft: nothing new past due; nothing to draft")
+                if not test:
+                    delete_own_pastdue_draft(tok())
+            else:
+                subject, html = pastdue_draft(items)
+                if test:
+                    print(f"\n=== DRAFT (not created) ===\nTo: {', '.join(INVOICE_TO)}\n"
+                          f"Subject: {subject}\n\n{re.sub(r'<[^>]+>', ' ', html)}")
+                else:
+                    upsert_pastdue_draft(tok(), subject, html)
+        except Exception as e:
+            log(f"Past-due draft failed: {e}")
+            errors.append(f"past-due draft: {e}")
 
     if "completion" in which:
         try:
@@ -2268,7 +2413,7 @@ def main(run):
         # weekday login run now (Evelin, 2026-12-15); the 3pm run only emails
         # the tracker. Run them by hand with --force --drafts=schedule,invoice.
         which = {16: {"completion"},
-                 6: {"completion", "emergency"}}.get(slot_hour, set())
+                 6: {"completion", "emergency", "pastdue"}}.get(slot_hour, set())
     draft_errors = run_drafts(api, rows, which) if which and not DRY_RUN else []
     xlsx_bytes, summary = build_xlsx(rows, generated)
     subject, html, plain = build_email(rows, summary, generated)

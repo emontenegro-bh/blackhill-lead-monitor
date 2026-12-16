@@ -32,10 +32,10 @@ on:
         type: boolean
         default: false
       drafts:
-        description: 'Outlook drafts to create with force_send, drafts only, no tracker email (auto = by slot: 4pm and 6:45am completion)'
+        description: 'Outlook drafts to create with force_send, drafts only, no tracker email (auto = by slot: 4pm completion; 6:45am completion, emergency, past due)'
         required: false
         type: choice
-        options: [auto, none, schedule, completion, invoice, 'schedule,completion', 'schedule,invoice']
+        options: [auto, none, schedule, completion, invoice, pastdue, 'schedule,completion', 'schedule,invoice', 'invoice,pastdue']
         default: auto
 
 concurrency:
