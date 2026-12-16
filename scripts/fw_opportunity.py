@@ -42,6 +42,13 @@ CONFIG_FILE = os.path.expanduser("~/.config/aspire/config.json")
 EMERGENCY_RE = re.compile(r"\b(EMG|EMERGENCY|EXPEDITE[DS]?)\b", re.IGNORECASE)
 # Sign-off lines that add nothing to the crew's description.
 _SIGNOFF_RE = re.compile(r"^(thank(s| you)\b|have a (great|good|nice)|regards\b|sincerely\b)", re.IGNORECASE)
+# Placeholder runs: the City's mail system turns signature images/emoji into "?".
+_QMARK_RUN_RE = re.compile(r"(?<!\S)\?(?:\s+\?)+(?!\S)")
+# A sign-off that starts mid-line ("... WO# 123 Thank you, Pat"). The thanks
+# forms need punctuation (or end of line) so "thanks to" in a sentence survives.
+_MIDLINE_SIGNOFF_RE = re.compile(
+    r"\s+(?:thank(?:s| you)(?:\s+very much)?\s*(?:[,.!]|$)|regards\s*,|sincerely\s*,|have a (?:great|good|nice)\b)",
+    re.IGNORECASE)
 
 try:
     from zoneinfo import ZoneInfo
@@ -103,15 +110,32 @@ def title_address(addr):
     return addr
 
 
+def clean_dispatch_line(line):
+    """Strip '?' placeholder runs, then cut any sign-off that starts mid-line.
+
+    A line that is only '?'s comes back empty. Whole-line sign-offs are left
+    alone here; description_lines handles those by stopping at them.
+    """
+    line = _QMARK_RUN_RE.sub(" ", line)
+    line = " ".join(line.split())
+    if re.fullmatch(r"\?+", line):
+        return ""
+    m = _MIDLINE_SIGNOFF_RE.search(line)
+    if m:
+        line = line[:m.start()]
+    return line.strip()
+
+
 def description_lines(detail_text, wo):
     """The dispatch, one paragraph per line, without the sign-off."""
     out = []
     for line in (detail_text or "").split("\n"):
         line = line.strip()
-        if not line:
-            continue
         if _SIGNOFF_RE.match(line):
             break
+        line = clean_dispatch_line(line)
+        if not line:
+            continue
         out.append(line)
     if wo and not any(wo in l for l in out):
         out.append(f"WO#{wo}")

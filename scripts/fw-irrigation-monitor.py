@@ -466,13 +466,20 @@ def dispatch_detail(dispatch_text, limit=1400):
     broken-out version, which is the legible one.
 
     A line is treated as that summary when it CONTAINS two or more of the
-    other lines verbatim. Nothing else about the text is assumed, so a work
-    order that happens not to repeat itself passes through untouched.
+    other lines verbatim, or when it contains one other substantial line
+    that makes up at least half of it (the run-on whose only other repeat
+    is one broken-out line, the rest being a short WO# line). Nothing else
+    about the text is assumed, so a work order that happens not to repeat
+    itself passes through untouched.
     """
+    import fw_opportunity as fo
     lines = []
     for raw in dispatch_text.splitlines():
         line = " ".join(raw.split())
         if not line or _DISPATCH_NOISE.match(line):
+            continue
+        line = fo.clean_dispatch_line(line)
+        if not line:
             continue
         lines.append(line)
 
@@ -493,7 +500,7 @@ def dispatch_detail(dispatch_text, limit=1400):
             okey = re.sub(r"[^a-z0-9]+", "", other.lower())
             if len(okey) >= 15 and okey in key:
                 contained += 1
-                if contained >= 2:
+                if contained >= 2 or len(okey) * 2 >= len(key):
                     return True
         return False
 
