@@ -1626,10 +1626,13 @@ def address_key(address):
 
 
 def job_in_text(job, text):
-    """True when a normalized mail text mentions the job's PO or street address."""
+    """True when a normalized mail text mentions the job's PO, or, only for a job
+    with no PO, its street address. The City sends repeat work orders to the
+    same house, so an address match against an earlier job's completion email
+    would hide the new one; when the job has a PO, the PO alone decides."""
     po = _norm_text(str(job.get("po") or ""))
-    if len(po) >= 4 and re.search(r"(?<![a-z0-9])" + re.escape(po) + r"(?![a-z0-9])", text):
-        return True
+    if len(po) >= 4:
+        return bool(re.search(r"(?<![a-z0-9])" + re.escape(po) + r"(?![a-z0-9])", text))
     key = address_key(job.get("address"))
     return bool(key) and len(key.split()) >= 2 and key in re.sub(r"[.#]", "", text)
 
