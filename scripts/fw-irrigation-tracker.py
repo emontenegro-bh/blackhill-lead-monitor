@@ -278,6 +278,42 @@ EXTRA_MAILBOXES = [m.strip() for m in os.environ.get("FW_TRACKER_EXTRA_MAILBOXES
 CITY_DOMAIN = "@fortworthtexas.gov"
 
 
+PROPOSAL_SUBJECT_RE = re.compile(r"^\s*(?:re:\s*|fw:\s*)*proposals?\b", re.I)
+OPP_REF_RE = re.compile(r"#\s?(\d{4,5})\b")
+
+
+def outlook_proposals_sent():
+    """{opportunity number: sentDateTime} for proposals sent from the irrigation
+    mailbox in Outlook (subject "Proposal: ..." or "Proposals: ..."), read from
+    its Sent Items. Each job is listed in the body as "<address>, #<opp>, $<amt>".
+    Returns {} if the mailbox can't be read; Aspire's own log still counts."""
+    out = {}
+    try:
+        token = graph_token()
+        since = (datetime.now(timezone.utc) - timedelta(days=INBOX_LOOKBACK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        flt = urllib.parse.quote(f"sentDateTime ge {since}")
+        path = (f"/users/{COMPLETION_MAILBOX}/mailFolders/sentitems/messages"
+                f"?$filter={flt}&$select=subject,body,sentDateTime&$top=100")
+        while path:
+            _, page = graph_call(token, "GET", path)
+            if page is None:
+                raise RuntimeError("sentitems folder not found")
+            for m in page.get("value", []):
+                if not PROPOSAL_SUBJECT_RE.match(m.get("subject") or ""):
+                    continue
+                text = _norm_text((m.get("body") or {}).get("content") or "")
+                for num in OPP_REF_RE.findall(text):
+                    n = int(num)
+                    out[n] = max(out.get(n, ""), m.get("sentDateTime") or "")
+            nxt = page.get("@odata.nextLink")
+            path = nxt.split("/v1.0", 1)[1] if nxt else None
+    except Exception as e:
+        log(f"Outlook proposal check skipped: {e}")
+        return {}
+    log(f"Outlook proposals: {len(out)} opp(s) found in irrigation Sent Items")
+    return out
+
+
 def inbox_pos():
     """PO numbers Fort Worth emailed to the irrigation inbox, keyed by work
     order and by address. A PO can land days after the quote went out, and
@@ -458,6 +494,14 @@ def build_rows(api):
     for a in api.get_in("Activities", "OpportunityID", approved):
         if (a.get("Subject") or "").startswith("Proposal for your review") and a.get("SentDate"):
             sent_on[a["OpportunityID"]] = max(sent_on.get(a["OpportunityID"], ""), a["SentDate"])
+    # Proposals also go out as one combined Outlook email from the irrigation
+    # mailbox, which Aspire never logs (owner's process since 2026-12-11).
+    # Without this the tracker kept flagging already-sent proposals as unsent.
+    by_number = {o["OpportunityNumber"]: o["OpportunityID"] for o in opps}
+    for num, when in outlook_proposals_sent().items():
+        oid = by_number.get(num)
+        if oid is not None:
+            sent_on[oid] = max(sent_on.get(oid, ""), when)
     emailed = set(sent_on)
     log(f"Fetched {len(opps)} opportunities, {len(tickets)} tickets, "
         f"{len(visits)} visits, {len(invoices)} invoices")
@@ -772,9 +816,9 @@ def build_rows(api):
                               else main_opp["_kind"]) if main_opp else "",
             "Contract Status": status or "",
             "Estimate $": est or None,
-            # Last "Proposal for your review" email Aspire logged for this
-            # contract. Check it before sending a proposal: Aspire sends from
-            # Evelin's mailbox, so irrigation@ never shows it (2026-12-03).
+            # Last proposal sent for this contract: Aspire's "Proposal for your
+            # review" log (sent from Evelin's mailbox) or a "Proposal(s):" email
+            # in the irrigation mailbox's Sent Items, whichever is later.
             "Proposal Sent": (day(sent_on[main_opp["OpportunityID"]])
                               if main_opp and main_opp["OpportunityID"] in sent_on else None),
             "PO #": po,
