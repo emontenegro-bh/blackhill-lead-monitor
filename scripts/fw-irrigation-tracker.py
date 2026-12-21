@@ -435,17 +435,20 @@ def inbox_pos():
 CTX = {}
 
 
-def inbox_po_hit(by_wo, by_key, wo, key):
+def inbox_po_hit(by_wo, by_key, wo, key, since=None):
     """The inbox PO email for a job: by work order first, then by address. An
     address match whose email names a different work order is an earlier job
     at the same house (the City sends repeat work orders there), so it is not
     this job's PO; a return visit was being shown as "PO received" off the
-    first job's PO (2026-12-21)."""
+    first job's PO (2026-12-21). A PO dated before the job's opportunity
+    existed is also an earlier job's, even under the same work order: the
+    City reuses the WO when it reports a repair as not fixed."""
     hit = by_wo.get(wo) if wo else None
-    if hit:
-        return hit
-    hit = by_key.get(key) if key else None
-    if hit and wo and hit.get("wo") and hit["wo"] != wo:
+    if not hit:
+        hit = by_key.get(key) if key else None
+        if hit and wo and hit.get("wo") and hit["wo"] != wo:
+            hit = None
+    if hit and since and hit["date"] < since:
         return None
     return hit
 
@@ -869,6 +872,7 @@ def build_rows(api):
             "_qt_id": qts[0]["OpportunityID"] if qts else None,
             "_wo": (re.search(r"\b(\d{2}-\d{5,6})\b", desc) or [None, None])[1],
             "_main_id": main_opp["OpportunityID"] if main_opp else None,
+            "_created": day(main_opp["CreatedDateTime"]) if main_opp else None,
             # Kept for the drafts built after the sheet (see drafts section).
             "_opp_no": (main_opp or qts[0])["OpportunityNumber"],
             "_assess_t": assess_tickets,
@@ -902,7 +906,7 @@ def build_rows(api):
     for r in rows:
         if r["Stage"][:2] not in ("03", "04", "05") or not r["Opp #"]:
             continue
-        hit = inbox_po_hit(by_wo, by_key, r["_wo"], addr_key(r["Address"]))
+        hit = inbox_po_hit(by_wo, by_key, r["_wo"], addr_key(r["Address"]), r.get("_created"))
         if not hit or hit["po"] == r["PO #"]:
             continue
         r["PO #"] = hit["po"]
@@ -1522,7 +1526,7 @@ def wo_po_for(r):
     if not wo:
         wo = next((q["wo"] for q in CTX.get("requests", {}).values()
                    if q.get("wo") and key and key in {addr_key(a) for a in q["address"].split(" / ")}), None)
-    hit = inbox_po_hit(by_wo, by_key, wo, key)
+    hit = inbox_po_hit(by_wo, by_key, wo, key, r.get("_created"))
     aspire_po = re.sub(r"^\s*P\.?\s*O\.?\s*#?\s*:?\s*", "", r.get("PO #") or "", flags=re.I).strip()
     po = hit["po"] if hit else aspire_po
     flags = []
