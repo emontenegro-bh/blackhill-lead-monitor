@@ -278,6 +278,42 @@ EXTRA_MAILBOXES = [m.strip() for m in os.environ.get("FW_TRACKER_EXTRA_MAILBOXES
 CITY_DOMAIN = "@fortworthtexas.gov"
 
 
+PROPOSAL_SUBJECT_RE = re.compile(r"^\s*(?:re:\s*|fw:\s*)*proposals?\b", re.I)
+OPP_REF_RE = re.compile(r"#\s?(\d{4,5})\b")
+
+
+def outlook_proposals_sent():
+    """{opportunity number: sentDateTime} for proposals sent from the irrigation
+    mailbox in Outlook (subject "Proposal: ..." or "Proposals: ..."), read from
+    its Sent Items. Each job is listed in the body as "<address>, #<opp>, $<amt>".
+    Returns {} if the mailbox can't be read; Aspire's own log still counts."""
+    out = {}
+    try:
+        token = graph_token()
+        since = (datetime.now(timezone.utc) - timedelta(days=INBOX_LOOKBACK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        flt = urllib.parse.quote(f"sentDateTime ge {since}")
+        path = (f"/users/{COMPLETION_MAILBOX}/mailFolders/sentitems/messages"
+                f"?$filter={flt}&$select=subject,body,sentDateTime&$top=100")
+        while path:
+            _, page = graph_call(token, "GET", path)
+            if page is None:
+                raise RuntimeError("sentitems folder not found")
+            for m in page.get("value", []):
+                if not PROPOSAL_SUBJECT_RE.match(m.get("subject") or ""):
+                    continue
+                text = _norm_text((m.get("body") or {}).get("content") or "")
+                for num in OPP_REF_RE.findall(text):
+                    n = int(num)
+                    out[n] = max(out.get(n, ""), m.get("sentDateTime") or "")
+            nxt = page.get("@odata.nextLink")
+            path = nxt.split("/v1.0", 1)[1] if nxt else None
+    except Exception as e:
+        log(f"Outlook proposal check skipped: {e}")
+        return {}
+    log(f"Outlook proposals: {len(out)} opp(s) found in irrigation Sent Items")
+    return out
+
+
 def inbox_pos():
     """PO numbers Fort Worth emailed to the irrigation inbox, keyed by work
     order and by address. A PO can land days after the quote went out, and
@@ -399,6 +435,24 @@ def inbox_pos():
 CTX = {}
 
 
+def inbox_po_hit(by_wo, by_key, wo, key, since=None):
+    """The inbox PO email for a job: by work order first, then by address. An
+    address match whose email names a different work order is an earlier job
+    at the same house (the City sends repeat work orders there), so it is not
+    this job's PO; a return visit was being shown as "PO received" off the
+    first job's PO (2026-12-21). A PO dated before the job's opportunity
+    existed is also an earlier job's, even under the same work order: the
+    City reuses the WO when it reports a repair as not fixed."""
+    hit = by_wo.get(wo) if wo else None
+    if not hit:
+        hit = by_key.get(key) if key else None
+        if hit and wo and hit.get("wo") and hit["wo"] != wo:
+            hit = None
+    if hit and since and hit["date"] < since:
+        return None
+    return hit
+
+
 def build_rows(api):
     opps = api.get("Opportunities", f"PropertyID eq {FW_PROPERTY_ID}")
     opp_ids = [o["OpportunityID"] for o in opps]
@@ -458,6 +512,14 @@ def build_rows(api):
     for a in api.get_in("Activities", "OpportunityID", approved):
         if (a.get("Subject") or "").startswith("Proposal for your review") and a.get("SentDate"):
             sent_on[a["OpportunityID"]] = max(sent_on.get(a["OpportunityID"], ""), a["SentDate"])
+    # Proposals also go out as one combined Outlook email from the irrigation
+    # mailbox, which Aspire never logs (owner's process since 2026-12-11).
+    # Without this the tracker kept flagging already-sent proposals as unsent.
+    by_number = {o["OpportunityNumber"]: o["OpportunityID"] for o in opps}
+    for num, when in outlook_proposals_sent().items():
+        oid = by_number.get(num)
+        if oid is not None:
+            sent_on[oid] = max(sent_on.get(oid, ""), when)
     emailed = set(sent_on)
     log(f"Fetched {len(opps)} opportunities, {len(tickets)} tickets, "
         f"{len(visits)} visits, {len(invoices)} invoices")
@@ -772,9 +834,9 @@ def build_rows(api):
                               else main_opp["_kind"]) if main_opp else "",
             "Contract Status": status or "",
             "Estimate $": est or None,
-            # Last "Proposal for your review" email Aspire logged for this
-            # contract. Check it before sending a proposal: Aspire sends from
-            # Evelin's mailbox, so irrigation@ never shows it (2026-12-03).
+            # Last proposal sent for this contract: Aspire's "Proposal for your
+            # review" log (sent from Evelin's mailbox) or a "Proposal(s):" email
+            # in the irrigation mailbox's Sent Items, whichever is later.
             "Proposal Sent": (day(sent_on[main_opp["OpportunityID"]])
                               if main_opp and main_opp["OpportunityID"] in sent_on else None),
             "PO #": po,
@@ -810,6 +872,7 @@ def build_rows(api):
             "_qt_id": qts[0]["OpportunityID"] if qts else None,
             "_wo": (re.search(r"\b(\d{2}-\d{5,6})\b", desc) or [None, None])[1],
             "_main_id": main_opp["OpportunityID"] if main_opp else None,
+            "_created": day(main_opp["CreatedDateTime"]) if main_opp else None,
             # Kept for the drafts built after the sheet (see drafts section).
             "_opp_no": (main_opp or qts[0])["OpportunityNumber"],
             "_assess_t": assess_tickets,
@@ -843,7 +906,7 @@ def build_rows(api):
     for r in rows:
         if r["Stage"][:2] not in ("03", "04", "05") or not r["Opp #"]:
             continue
-        hit = by_wo.get(r["_wo"]) or by_key.get(addr_key(r["Address"]))
+        hit = inbox_po_hit(by_wo, by_key, r["_wo"], addr_key(r["Address"]), r.get("_created"))
         if not hit or hit["po"] == r["PO #"]:
             continue
         r["PO #"] = hit["po"]
@@ -1463,7 +1526,7 @@ def wo_po_for(r):
     if not wo:
         wo = next((q["wo"] for q in CTX.get("requests", {}).values()
                    if q.get("wo") and key and key in {addr_key(a) for a in q["address"].split(" / ")}), None)
-    hit = (by_wo.get(wo) if wo else None) or by_key.get(key)
+    hit = inbox_po_hit(by_wo, by_key, wo, key, r.get("_created"))
     aspire_po = re.sub(r"^\s*P\.?\s*O\.?\s*#?\s*:?\s*", "", r.get("PO #") or "", flags=re.I).strip()
     po = hit["po"] if hit else aspire_po
     flags = []
