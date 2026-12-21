@@ -435,6 +435,21 @@ def inbox_pos():
 CTX = {}
 
 
+def inbox_po_hit(by_wo, by_key, wo, key):
+    """The inbox PO email for a job: by work order first, then by address. An
+    address match whose email names a different work order is an earlier job
+    at the same house (the City sends repeat work orders there), so it is not
+    this job's PO; a return visit was being shown as "PO received" off the
+    first job's PO (2026-12-21)."""
+    hit = by_wo.get(wo) if wo else None
+    if hit:
+        return hit
+    hit = by_key.get(key) if key else None
+    if hit and wo and hit.get("wo") and hit["wo"] != wo:
+        return None
+    return hit
+
+
 def build_rows(api):
     opps = api.get("Opportunities", f"PropertyID eq {FW_PROPERTY_ID}")
     opp_ids = [o["OpportunityID"] for o in opps]
@@ -887,7 +902,7 @@ def build_rows(api):
     for r in rows:
         if r["Stage"][:2] not in ("03", "04", "05") or not r["Opp #"]:
             continue
-        hit = by_wo.get(r["_wo"]) or by_key.get(addr_key(r["Address"]))
+        hit = inbox_po_hit(by_wo, by_key, r["_wo"], addr_key(r["Address"]))
         if not hit or hit["po"] == r["PO #"]:
             continue
         r["PO #"] = hit["po"]
@@ -1507,7 +1522,7 @@ def wo_po_for(r):
     if not wo:
         wo = next((q["wo"] for q in CTX.get("requests", {}).values()
                    if q.get("wo") and key and key in {addr_key(a) for a in q["address"].split(" / ")}), None)
-    hit = (by_wo.get(wo) if wo else None) or by_key.get(key)
+    hit = inbox_po_hit(by_wo, by_key, wo, key)
     aspire_po = re.sub(r"^\s*P\.?\s*O\.?\s*#?\s*:?\s*", "", r.get("PO #") or "", flags=re.I).strip()
     po = hit["po"] if hit else aspire_po
     flags = []
