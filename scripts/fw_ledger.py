@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Shared job record for the FW irrigation agents (tables in db/fw-ledger.sql).
+
+Each FW agent owns its own tasks. They hand work to each other here: an agent
+that finishes a step closes its task and opens the next one for the agent (or
+person) who owns the next step, with a deadline taken from DEADLINES. Nothing
+is handed over in chat or memory, so two agents cannot each think the other
+did it, and nothing gets done twice.
+
+  python3 fw_ledger.py sync               # mirror FW opportunities from Aspire into fw_jobs
+  python3 fw_ledger.py open [owner]       # open tasks, soonest deadline first
+  python3 fw_ledger.py overdue            # open tasks past their deadline
+  python3 fw_ledger.py job <opp#>         # one job: row, open tasks, recent events
+  python3 fw_ledger.py add <owner> <opp#|-> "<action>" [--kind K] [--by NAME]
+  python3 fw_ledger.py done <task id> [--note "..."] [--by NAME]
+
+Deadlines count business hours only: Monday to Friday, 8am to 5pm Central,
+skipping the closure days held in the Supabase state key fw-closed-days
+({"dates": ["YYYY-MM-DD", ...]}), so a City email that lands during a
+closure week is due when the office reopens, not overdue on arrival.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import db  # noqa: E402
+
+try:
+    from zoneinfo import ZoneInfo
+    CENTRAL = ZoneInfo("America/Chicago")
+except Exception:                                    # pragma: no cover
+    CENTRAL = timezone(timedelta(hours=-6))
+
+FW_PROPERTY_ID = 1096
+DAY_START, DAY_END = 8, 17                           # business hours, Central
+
+# ----------------------------------------------------------------- roster ---
+#
+# Who owns what, and how long they have. Hours are BUSINESS hours from the
+# moment the task is created. One table so every agent, and the overdue
+# report, agree on the same clock.
+
+AGENTS = {
+    "city-mail":   "Reads every City email in irrigation@, files it on the job, recommends what to do",
+    "estimating":  "Change orders: the technician's parts and verified time onto the repair service",
+    "proposals-po": "Proposal drafts to the City (after checking Sent), PO entry",
+    "scheduling":  "The daily scheduling draft for the ops manager",
+    "completion-billing": "Completion emails, pre-invoice check, the ready-to-invoice list",
+    "coordinator": "Runs the Aspire screens for the other agents; posts the Teams summary",
+}
+
+DEADLINES = {
+    # kind:               (owner,             business hours)
+    "report-city-email":  ("city-mail",          1),   # every City email filed + recommendation
+    "decide-city-email":  ("evelin",             4),   # her call on that recommendation
+    "enter-po":           ("proposals-po",       2),
+    "draft-proposal":     ("proposals-po",       4),   # after the change order is won
+    "build-change-order": ("estimating",         8),   # after the assessment time is verified
+    "schedule-draft":     ("scheduling",         4),
+    "schedule-emergency": ("scheduling",         1),
+    "completion-email":   ("completion-billing", 8),
+    "pre-invoice-check":  ("completion-billing", 8),
+    "aspire-ui":          ("coordinator",        4),
+    "send-draft":         ("evelin",             4),   # a draft is waiting in her Drafts
+    "other":              (None,                 8),
+}
+
+
+# ------------------------------------------------------------ deadlines ---
+
+_closed_cache = None
+
+
+def closed_days():
+    global _closed_cache
+    if _closed_cache is None:
+        try:
+            _closed_cache = set(db.load_state("fw-closed-days", {}).get("dates", []))
+        except Exception:
+            _closed_cache = set()
+    return _closed_cache
+
+
+def _open_day(d):
+    return d.weekday() < 5 and d.isoformat() not in closed_days()
+
+
+def add_business_hours(start, hours):
+    """start (aware datetime) + `hours` of Mon-Fri 8-5 Central, skipping closures."""
+    t = start.astimezone(CENTRAL)
+    left = timedelta(hours=hours)
+    while True:
+        if not _open_day(t.date()) or t.hour >= DAY_END:
+            t = (t + timedelta(days=1)).replace(hour=DAY_START, minute=0, second=0, microsecond=0)
+            continue
+        if t.hour < DAY_START:
+            t = t.replace(hour=DAY_START, minute=0, second=0, microsecond=0)
+        end_of_day = t.replace(hour=DAY_END, minute=0, second=0, microsecond=0)
+        if t + left <= end_of_day:
+            return (t + left).astimezone(timezone.utc)
+        left -= end_of_day - t
+        t = end_of_day
+
+
+def due_for(kind, start=None):
+    hours = DEADLINES.get(kind, DEADLINES["other"])[1]
+    return add_business_hours(start or datetime.now(timezone.utc), hours)
+
+
+# ------------------------------------------------------------------ jobs ---
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def job_by_opp(opp_number):
+    rows = db._request("GET", f"fw_jobs?opp_number=eq.{int(opp_number)}&select=*")
+    return rows[0] if rows else None
+
+
+def jobs_by_wo(work_order):
+    return db._request("GET", f"fw_jobs?work_order=eq.{db._q(work_order)}&select=*&order=opp_number.desc") or []
+
+
+def active_jobs():
+    return db._request("GET", "fw_jobs?status=eq.active&select=*&order=opp_number.desc&limit=1000") or []
+
+
+def upsert_jobs(rows):
+    if rows:
+        db._request("POST", "fw_jobs?on_conflict=opp_number", body=rows,
+                    prefer="resolution=merge-duplicates,return=minimal")
+
+
+def _strip_html(s):
+    s = re.sub(r"<[^>]+>", " ", s or "")
+    return re.sub(r"\s+", " ", s.replace("&nbsp;", " ").replace("&amp;", "&")).strip()
+
+
+def address_of(opp_name):
+    return (opp_name or "").split(" - ", 1)[-1].strip()
+
+
+def sync_from_aspire(api=None, days=180, write=True):
+    """Mirror FW opportunities into fw_jobs. Aspire stays the source of truth
+    for status and PO; this only keeps the record current so agents can
+    match an email to a job without each calling Aspire."""
+    if api is None:
+        import fw_opportunity
+        api = fw_opportunity.Aspire()
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00Z")
+    opps = api.get("Opportunities", f"PropertyID eq {FW_PROPERTY_ID} and CreatedDateTime ge {since}")
+    rows = []
+    for o in opps:
+        name = o.get("OpportunityName") or ""
+        if not name.lower().startswith("fw "):
+            continue
+        status_name = o.get("OpportunityStatusName") or ""
+        wo = re.search(r"\b(\d{2}-\d{5,6})\b", _strip_html(o.get("ProposalDescription1")))
+        rows.append({
+            "opp_number": o["OpportunityNumber"],
+            "address": address_of(name),
+            "work_order": wo.group(1) if wo else None,
+            "po": (o.get("CustomerPONum") or None),
+            "emergency": bool(re.search(r"\b(EMG|EMERGENCY|EXPEDITE)", name, re.I)),
+            "status": ("canceled" if status_name in ("Lost", "Canceled", "Cancelled") else
+                       "closed" if o.get("CompleteDate") and o.get("InvoicedDate") else "active"),
+            "facts": {"aspire_status": status_name, "opportunity_id": o["OpportunityID"],
+                      "created": (o.get("CreatedDateTime") or "")[:10]},
+            "updated_at": _now(),
+        })
+    if write:
+        upsert_jobs(rows)
+    return rows
+
+
+# ----------------------------------------------------------------- tasks ---
+
+def add_task(owner, action, kind="other", job_id=None, created_by="manual",
+             source_ref=None, note=None, start=None):
+    """Open a task. Idempotent on (source_ref, owner, action) when source_ref
+    is given, so a re-run over the same email does not open it twice."""
+    row = {"job_id": job_id, "owner": owner or DEADLINES.get(kind, (None,))[0] or "evelin",
+           "action": action, "due_at": due_for(kind, start).isoformat(),
+           "created_by": created_by, "source_ref": source_ref, "note": note}
+    prefer = "return=representation"
+    path = "fw_tasks"
+    if source_ref:
+        path += "?on_conflict=source_ref,owner,action"
+        prefer = "resolution=ignore-duplicates,return=representation"
+    rows = db._request("POST", path, body=row, prefer=prefer)
+    return rows[0] if rows else None
+
+
+def close_task(task_id, status="done", note=None):
+    body = {"status": status, "done_at": _now()}
+    if note:
+        body["note"] = note
+    db._request("PATCH", f"fw_tasks?id=eq.{int(task_id)}", body=body, prefer="return=minimal")
+
+
+def open_tasks(owner=None):
+    q = "fw_tasks?status=eq.open&select=*,fw_jobs(opp_number,address)&order=due_at.asc&limit=1000"
+    if owner:
+        q += f"&owner=eq.{db._q(owner)}"
+    return db._request("GET", q) or []
+
+
+def overdue_tasks():
+    now = db._q(_now())
+    return db._request(
+        "GET", f"fw_tasks?status=eq.open&due_at=lt.{now}"
+               "&select=*,fw_jobs(opp_number,address)&order=due_at.asc&limit=1000") or []
+
+
+# ---------------------------------------------------------------- events ---
+
+def add_event(agent, kind, summary, job_id=None, ref=None, payload=None):
+    db._request("POST", "fw_events", body={
+        "job_id": job_id, "agent": agent, "kind": kind, "summary": summary,
+        "ref": ref, "payload": payload or {}}, prefer="return=minimal")
+
+
+def recent_events(job_id, limit=10):
+    return db._request(
+        "GET", f"fw_events?job_id=eq.{int(job_id)}&select=at,agent,kind,summary"
+               f"&order=at.desc&limit={int(limit)}") or []
+
+
+# ------------------------------------------------------------------- CLI ---
+
+def fmt_due(iso):
+    d = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(CENTRAL)
+    return d.strftime("%a %m/%d %-I:%M%p").replace("AM", "am").replace("PM", "pm")
+
+
+def fmt_task(t):
+    j = t.get("fw_jobs") or {}
+    where = f"#{j['opp_number']} {j.get('address') or ''}".strip() if j.get("opp_number") else ""
+    return f"[{t['id']}] {t['owner']}: {t['action']}{(' (' + where + ')') if where else ''}, due {fmt_due(t['due_at'])}"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("sync")
+    p = sub.add_parser("open"); p.add_argument("owner", nargs="?")
+    sub.add_parser("overdue")
+    p = sub.add_parser("job"); p.add_argument("opp", type=int)
+    p = sub.add_parser("add")
+    p.add_argument("owner"); p.add_argument("opp"); p.add_argument("action")
+    p.add_argument("--kind", default="other"); p.add_argument("--by", default="manual")
+    p = sub.add_parser("done")
+    p.add_argument("id", type=int); p.add_argument("--note"); p.add_argument("--by", default="manual")
+    a = ap.parse_args()
+
+    if a.cmd == "sync":
+        print(f"{len(sync_from_aspire())} FW jobs synced")
+    elif a.cmd == "open":
+        for t in open_tasks(a.owner):
+            print(fmt_task(t))
+    elif a.cmd == "overdue":
+        for t in overdue_tasks():
+            print("OVERDUE " + fmt_task(t))
+    elif a.cmd == "job":
+        j = job_by_opp(a.opp)
+        if not j:
+            sys.exit(f"#{a.opp} is not in fw_jobs; run sync")
+        print(json.dumps(j, indent=1, default=str))
+        for t in db._request("GET", f"fw_tasks?job_id=eq.{j['id']}&status=eq.open&select=*"):
+            print("task", fmt_task(t))
+        for e in recent_events(j["id"]):
+            print("event", e["at"][:16], e["agent"], e["kind"], e["summary"])
+    elif a.cmd == "add":
+        job = job_by_opp(a.opp) if a.opp != "-" else None
+        t = add_task(a.owner, a.action, a.kind, job["id"] if job else None, created_by=a.by)
+        add_event(a.by, "task-opened", f"{a.owner}: {a.action}", job["id"] if job else None)
+        print("opened", fmt_task(t))
+    elif a.cmd == "done":
+        close_task(a.id, note=a.note)
+        rows = db._request("GET", f"fw_tasks?id=eq.{a.id}&select=job_id,owner,action")
+        if rows:
+            add_event(a.by, "task-done", f"{rows[0]['owner']}: {rows[0]['action']}"
+                      + (f" ({a.note})" if a.note else ""), rows[0]["job_id"])
+        print("closed", a.id)
+
+
+if __name__ == "__main__":
+    main()

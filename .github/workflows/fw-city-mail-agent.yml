@@ -1,0 +1,85 @@
+name: FW City Mail Agent
+
+# One of the FW irrigation agents (roster and deadlines: scripts/fw_ledger.py).
+# Files every City email in the irrigation mailbox on its job in the shared
+# job record (Supabase fw_jobs / fw_tasks / fw_events), recommends what to do,
+# opens deadline-bearing tasks, and posts what it filed to the FW Teams
+# channel. It never replies, never changes Aspire.
+#
+# Its own deadline is one business hour per City email, so it runs every 15
+# minutes in business hours. Twice a day the same workflow posts the deadline
+# report: every overdue task across all FW agents, and what is due soon.
+#
+# GitHub drops scheduled runs under load (see CLAUDE.md); point cron-job.org
+# at workflow_dispatch for the real cadence. The lookback is 24 hours and
+# every email is deduped on its internetMessageId, so a missed slot is caught
+# up by the next run, never filed twice. Off-:00 minutes on purpose.
+
+on:
+  push:                                  # TEMP: branch test only, dry run; remove before merge
+    branches: [feat/fw-job-ledger]
+  schedule:
+    - cron: '8,23,38,53 13-23 * * 1-5'    # mail, ~7am-6pm Central
+    - cron: '37 14 * * 1-5'               # deadline report, 8:37am CST
+    - cron: '7 19 * * 1-5'                # deadline report, 1:07pm CST
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'mail | dry-run (classify and print, write nothing) | overdue (deadline report)'
+        required: false
+        default: 'mail'
+      lookback_minutes:
+        description: 'How far back to read mail. Blank = 5760 (4 days).'
+        required: false
+        default: ''
+
+concurrency:
+  group: fw-city-mail-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install msal pillow
+      - name: Run
+        env:
+          ASPIRE_REPORTING_CLIENT_ID: ${{ secrets.ASPIRE_REPORTING_CLIENT_ID }}
+          ASPIRE_REPORTING_SECRET: ${{ secrets.ASPIRE_REPORTING_SECRET }}
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+          MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FW_TEAMS_WEBHOOK_URL: ${{ secrets.FW_TEAMS_WEBHOOK_URL }}
+          FW_MAIL_LOOKBACK_MINUTES: ${{ github.event.inputs.lookback_minutes }}
+        run: |
+          FLAG=""
+          case "${{ github.event.schedule }}" in
+            '37 14 * * 1-5'|'7 19 * * 1-5') FLAG="--overdue" ;;
+          esac
+          [ "${{ github.event_name }}" = "push" ] && FLAG="--dry-run"
+          case "${{ github.event.inputs.mode }}" in
+            dry-run) FLAG="--dry-run" ;;
+            overdue) FLAG="--overdue" ;;
+          esac
+          python scripts/fw-city-mail-agent.py $FLAG
+
+  notify-failure:
+    needs: [agent]
+    if: failure() || cancelled()
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      workflow_name: "FW City Mail Agent"
+    secrets: inherit
