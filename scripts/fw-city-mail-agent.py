@@ -240,10 +240,6 @@ def file_message(token, m, jobs, later=None):
     where = f"#{job['opp_number']} {job['address']}" if job else "(no job matched)"
     line = f"{where}: {res['summary']} Recommend: {res['recommendation']}"
 
-    # later emails this run see what this one said (a PO, then its correction)
-    if job and res.get("kind") in ("po", "po_correction") and res.get("po"):
-        job["po"] = res["po"]
-
     if DRY_RUN:
         log(f"{res['kind']}: matched={'yes' if job else 'no'} needs_owner={bool(res.get('needs_evelin'))} "
             f"handoffs={len(res.get('handoffs') or [])}")
