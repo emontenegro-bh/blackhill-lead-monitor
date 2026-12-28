@@ -2878,5 +2878,83 @@
       "website_clicks": 3,
       "direction_requests": 35
     }
+  },
+  {
+    "date": "2026-12-28",
+    "date_range": "2026-12-19 to 2026-12-25",
+    "gsc": {
+      "impressions": 6254,
+      "clicks": 15,
+      "ctr": 0.24,
+      "avg_position": 38.97
+    },
+    "priority_keywords": [
+      {
+        "query": "24 hour tree removal service",
+        "position": 67.3,
+        "impressions": 53,
+        "clicks": 0
+      },
+      {
+        "query": "24 hour tree removal",
+        "position": 66.6,
+        "impressions": 49,
+        "clicks": 0
+      },
+      {
+        "query": "24 7 tree removal",
+        "position": 56.2,
+        "impressions": 44,
+        "clicks": 0
+      },
+      {
+        "query": "24/7 emergency tree removal company",
+        "position": 75.6,
+        "impressions": 19,
+        "clicks": 0
+      },
+      {
+        "query": "24 hour emergency tree removal",
+        "position": 41,
+        "impressions": 11,
+        "clicks": 0
+      },
+      {
+        "query": "arlington landscape maintenance",
+        "position": 40.7,
+        "impressions": 10,
+        "clicks": 0
+      },
+      {
+        "query": "24-hour tree removal service",
+        "position": 7.1,
+        "impressions": 8,
+        "clicks": 0
+      },
+      {
+        "query": "arlington commercial landscaping",
+        "position": 32.1,
+        "impressions": 8,
+        "clicks": 0
+      },
+      {
+        "query": "apartment complex landscaping services",
+        "position": 82,
+        "impressions": 6,
+        "clicks": 0
+      },
+      {
+        "query": "arlington landscapers",
+        "position": 73,
+        "impressions": 5,
+        "clicks": 0
+      }
+    ],
+    "gbp": {
+      "total_views": 44,
+      "calls": 4,
+      "website_clicks": 1,
+      "direction_requests": 71
+    }
   }
 ]
