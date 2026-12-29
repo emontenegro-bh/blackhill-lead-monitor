@@ -173,7 +173,7 @@ EXPECTED_CADENCE_HOURS = {
     # FW agents, dispatched every 15 min on weekdays ~7am-7pm Central by
     # cron-job.org. 2 business hours is ~8x the gap and catches a dead
     # dispatcher inside one working morning.
-    "FW Irrigation City Email Agent": 2,
+    "fw-irrigation-city-email-agent": 2,
     "FW Irrigation Scheduling Agent": 2,
 }
 
@@ -181,7 +181,7 @@ EXPECTED_CADENCE_HOURS = {
 # so the weekend does not count against them and a single missed weekday still
 # alerts the next day.
 WEEKDAY_ONLY = {"crew-location", "phone-lead-staleness-check",
-                "FW Irrigation City Email Agent", "FW Irrigation Scheduling Agent"}
+                "fw-irrigation-city-email-agent", "FW Irrigation Scheduling Agent"}
 
 # Scripts wrapped in db.track() but NOT expected on a schedule go here, so the
 # liveness check stays silent about them instead of reporting a permanent
