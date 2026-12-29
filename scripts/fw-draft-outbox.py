@@ -13,6 +13,9 @@ credentials. It only ever creates drafts; nothing here can send mail.
 Job file:
   {"mailbox": "owner" | "irrigation", "mode": "new" | "reply_all" | "reply",
    "reply_to_message_id": "...",        (reply modes; an id from that mailbox)
+   "skip_if_replied": true,             (reply modes; optional, default true)
+   "conversation_id": "...",            (reply modes; optional)
+   "original_received": "...",          (reply modes; optional, ISO time with zone)
    "subject": "...",                    (required for "new")
    "to": [...], "cc": [...],            (optional; on a reply they replace the defaults)
    "html_body": "...",                  (required, unless "items" is given)
@@ -30,6 +33,11 @@ not read, so the token has to be text that the sent email itself contains. Put i
 in the item's html too, or the next check cannot see this draft. Each item's
 html goes inside an <li>. Top-level attachments go on the draft whichever items
 are kept. If every item is dropped, no draft is made.
+
+With skip_if_replied, no reply draft is made when the chosen mailbox's Sent
+Items or Drafts already holds a message in the same conversation that was sent
+or started after the original arrived; the job ends skipped_already_replied.
+conversation_id and original_received are read from the original if not given.
 
 Each job is its own state row (fw-draft-outbox:<id>), so queuing a job while the
 workflow is running cannot overwrite what the workflow records.
@@ -99,6 +107,23 @@ def _check_reply_id(value):
     return value
 
 
+def _check_conversation_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_\-=+/]+", value):
+        raise ValueError("conversation_id is not a Graph conversation id")
+    return value
+
+
+def _when(value):
+    """An ISO time with a zone, as an aware datetime."""
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        when = None
+    if when is None or when.tzinfo is None:
+        raise ValueError("original_received must be an ISO time with a time zone")
+    return when
+
+
 def _attachments(entries, base_dir, sizes):
     """Read attachment files. `sizes` collects their lengths across the whole job."""
     if not isinstance(entries, (list, type(None))):
@@ -152,7 +177,8 @@ def build_job(spec, base_dir):
         raise ValueError("job file must hold one JSON object")
     unknown = set(spec) - {"mailbox", "mode", "reply_to_message_id", "subject",
                            "to", "cc", "html_body", "attachments", "items",
-                           "html_intro", "html_outro", "skip_if_sent_days"}
+                           "html_intro", "html_outro", "skip_if_sent_days",
+                           "skip_if_replied", "conversation_id", "original_received"}
     if unknown:
         raise ValueError(f"unknown field(s): {', '.join(sorted(unknown))}")
     mailbox, mode = spec.get("mailbox"), spec.get("mode")
@@ -179,13 +205,29 @@ def build_job(spec, base_dir):
         if spec.get("reply_to_message_id"):
             raise ValueError("reply_to_message_id only goes with a reply mode")
 
+    reply_check = {}
+    if mode == "new":
+        extra = [f for f in ("skip_if_replied", "conversation_id", "original_received") if f in spec]
+        if extra:
+            raise ValueError(f"{', '.join(extra)} only go with a reply mode")
+    else:
+        skip = spec.get("skip_if_replied", True)
+        if type(skip) is not bool:
+            raise ValueError("skip_if_replied must be true or false")
+        reply_check["skip_if_replied"] = skip
+        if spec.get("conversation_id") is not None:
+            reply_check["conversation_id"] = _check_conversation_id(spec["conversation_id"])
+        if spec.get("original_received") is not None:
+            _when(spec["original_received"])
+            reply_check["original_received"] = spec["original_received"]
+
     sizes = []
     job = {"id": uuid.uuid4().hex[:12], "status": "queued", "tries": 0,
            "queued_at": datetime.now(timezone.utc).isoformat(),
            "mailbox": mailbox, "mode": mode,
            "reply_to_message_id": None if mode == "new" else _check_reply_id(spec.get("reply_to_message_id")),
            "subject": subject, "to": _addresses(spec, "to"), "cc": _addresses(spec, "cc"),
-           "attachments": _attachments(spec.get("attachments"), base_dir, sizes)}
+           "attachments": _attachments(spec.get("attachments"), base_dir, sizes), **reply_check}
     if "items" not in spec:
         job["html_body"] = body
         return job
@@ -236,6 +278,8 @@ def status(job_id):
     if job["status"] == "done":
         line += ", draft " + ("was created (already sent when last checked)"
                               if job.get("already_sent") else "created and read back")
+    elif job["status"] == "skipped_already_replied":
+        line += ", no draft: the conversation already has a later reply or draft"
     elif job["status"] == "skipped_all_sent":
         line += ", no draft: every item was already in Sent Items or Drafts"
     elif job.get("error"):
@@ -335,6 +379,67 @@ def _found_tokens(graph, job):
     return found
 
 
+def _pages(graph, path):
+    """Every message a listing returns. Raises if it cannot be read in full:
+    no draft is better than a repeat."""
+    pages = 0
+    while path:
+        pages += 1
+        if pages > MAX_PAGES:
+            raise RuntimeError("too many messages to check")
+        _, page = graph.call("GET", path)
+        if not page or "value" not in page:
+            raise RuntimeError("folder could not be listed")
+        yield from page["value"]
+        path = page.get("@odata.nextLink")
+        if path:
+            if not path.startswith(GRAPH_ROOT + "/"):
+                raise RuntimeError("unexpected next page link")
+            path = path[len(GRAPH_ROOT):]
+
+
+def _query(**params):
+    return urllib.parse.urlencode({f"${k}": v for k, v in params.items()},
+                                  quote_via=urllib.parse.quote, safe="$,")
+
+
+def _already_replied(graph, job):
+    """True if Sent Items or Drafts holds a message in the original's
+    conversation that was sent or started after the original arrived."""
+    box = f"/users/{graph.mailboxes[job['mailbox']]}"
+    conversation, received = job.get("conversation_id"), job.get("original_received")
+    if not conversation or not received:
+        source = _check_reply_id(job["reply_to_message_id"])
+        _, original = graph.call("GET", f"{box}/messages/{source}?$select=conversationId,receivedDateTime")
+        if not original:
+            raise RuntimeError("original message not found")
+        conversation = conversation or _check_conversation_id(original.get("conversationId"))
+        received = received or original.get("receivedDateTime")
+    after = _when(received)
+
+    select = "conversationId,sentDateTime,createdDateTime"
+    for folder in SENT_FOLDERS:
+        path = f"{box}/mailFolders/{folder}/messages?"
+        # A draft counts from when it was started, a sent message from when it left.
+        stamp = "createdDateTime" if folder == "drafts" else "sentDateTime"
+
+        def later(listing):
+            return any(m.get("conversationId") == conversation and m.get(stamp)
+                       and _when(m[stamp]) > after for m in _pages(graph, listing))
+
+        try:
+            found = later(path + _query(filter=f"conversationId eq '{conversation}'",
+                                        select=select, top="50"))
+        except RuntimeError as e:
+            if " 400: " not in str(e):              # only an unsupported filter falls back
+                raise
+            since = after.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            found = later(path + _query(filter=f"{stamp} ge {since}", select=select, top="50"))
+        if found:
+            return True
+    return False
+
+
 def _compose(job):
     """The subject, body and attachments to draft, less any dropped items."""
     if "items" not in job:
@@ -424,13 +529,13 @@ def _finish(job, message_id, already_sent=False, status="done"):
     job.update(status=status, message_id=message_id, already_sent=already_sent,
                done_at=datetime.now(timezone.utc).isoformat())
     for field in ("partial_id", "error", "html_body", "attachments", "subject", "to", "cc",
-                  "items", "html_intro", "html_outro"):
+                  "items", "html_intro", "html_outro", "conversation_id", "original_received"):
         job.pop(field, None)
     _save(job)
 
 
 def _process(graph, job):
-    """Returns "done", "all_sent", "failed" or "skipped" (out of tries)."""
+    """Returns "done", "all_sent", "replied", "failed" or "skipped" (out of tries)."""
     if job.get("tries", 0) >= MAX_TRIES:
         if job["status"] != "failed":           # a run died on the last try
             job.update(status="failed", error=job.get("error") or "Interrupted")
@@ -454,6 +559,11 @@ def _process(graph, job):
                 job.update(status="failed", tries=MAX_TRIES, error="EarlierDraftGone")
                 _save(job)
                 return "failed"
+        if job["mode"] != "new" and job.get("skip_if_replied", True):
+            step[0] = "repliedcheck"
+            if _already_replied(graph, job):
+                _finish(job, None, status="skipped_already_replied")
+                return "replied"
         if "items" in job:
             step[0] = "sentcheck"
             found = _found_tokens(graph, job)
@@ -480,13 +590,14 @@ def _process(graph, job):
 def deliver():
     names = _pending_names()
     jobs = [j for j in (db.load_state(n, {}) for n in names) if j]
-    tally = {"done": 0, "all_sent": 0, "failed": 0, "skipped": 0}
+    tally = {"done": 0, "all_sent": 0, "replied": 0, "failed": 0, "skipped": 0}
     if jobs:
         graph = Graph()
         for job in jobs:
             tally[_process(graph, job)] += 1
     print(f"{tally['done']} draft(s) created, {tally['failed']} failed, "
           f"{tally['skipped']} out of tries, {tally['all_sent']} job(s) already sent in full, "
+          f"{tally['replied']} already replied to, "
           f"{sum(j.get('skipped_count', 0) for j in jobs)} item(s) skipped as already sent")
     return 1 if tally["failed"] else 0
 

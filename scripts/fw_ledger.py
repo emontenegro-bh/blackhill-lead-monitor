@@ -13,6 +13,7 @@ did it, and nothing gets done twice.
   python3 fw_ledger.py job <opp#>         # one job: row, open tasks, recent events
   python3 fw_ledger.py add <owner> <opp#|-> "<action>" [--kind K] [--by NAME]
   python3 fw_ledger.py done <task id> [--note "..."] [--by NAME]
+  python3 fw_ledger.py reply-briefs       # City emails waiting for a reply draft, as JSON
 
 Deadlines count business hours only: Monday to Friday, 8am to 5pm Central,
 skipping the closure days held in the Supabase state key fw-closed-days
@@ -72,8 +73,13 @@ DEADLINES = {
     "pre-invoice-check":  ("completion-billing", 8),
     "aspire-ui":          ("coordinator",        4),
     "send-draft":         ("evelin",             4),   # a draft is waiting in her Drafts
+    "draft-city-reply":   ("coordinator",        2),   # routine answer to a City email, draft only
     "other":              (None,                 8),
 }
+
+REPLY_KIND = "draft-city-reply"
+# fw_tasks has no kind column, so a reply task carries its kind in "note".
+# Closing the task replaces the note, which is fine: only open ones are listed.
 
 
 # ------------------------------------------------------------ deadlines ---
@@ -190,6 +196,8 @@ def add_task(owner, action, kind="other", job_id=None, created_by="manual",
              source_ref=None, note=None, start=None):
     """Open a task. Idempotent on (source_ref, owner, action) when source_ref
     is given, so a re-run over the same email does not open it twice."""
+    if kind == REPLY_KIND and note is None:
+        note = REPLY_KIND
     row = {"job_id": job_id, "owner": owner or DEADLINES.get(kind, (None,))[0] or "evelin",
            "action": action, "due_at": due_for(kind, start).isoformat(),
            "created_by": created_by, "source_ref": source_ref, "note": note}
@@ -221,6 +229,38 @@ def overdue_tasks():
     return db._request(
         "GET", f"fw_tasks?status=eq.open&due_at=lt.{now}"
                "&select=*,fw_jobs(opp_number,address)&order=due_at.asc&limit=1000") or []
+
+
+def reply_briefs():
+    """Open reply tasks, each with what is needed to draft the answer: the City
+    email it came from, what to say, and the job."""
+    tasks = db._request(
+        "GET", f"fw_tasks?status=eq.open&note=eq.{db._q(REPLY_KIND)}"
+               "&select=*,fw_jobs(opp_number,address,work_order,po,facts)&order=due_at.asc&limit=1000") or []
+    briefs = []
+    for t in tasks:
+        payload = {}
+        if t.get("source_ref"):                      # the email's internetMessageId
+            rows = db._request(
+                "GET", f"fw_events?ref=eq.{db._q(t['source_ref'])}&agent=eq.city-mail"
+                       "&select=payload&order=at.desc&limit=1") or []
+            payload = (rows[0].get("payload") or {}) if rows else {}
+        job = t.get("fw_jobs") or {}
+        briefs.append({
+            "task_id": t["id"], "due_at": t["due_at"], "action": t["action"],
+            "job": {"opp_number": job.get("opp_number"), "address": job.get("address"),
+                    "work_order": job.get("work_order"), "po": job.get("po"),
+                    "opportunity_id": (job.get("facts") or {}).get("opportunity_id")} if job else None,
+            "mailbox": "irrigation",
+            "graph_id": payload.get("graph_id"),
+            "conversation_id": payload.get("conversation_id"),
+            "received": payload.get("received"),
+            "sender": payload.get("sender"),
+            "subject": payload.get("subject"),
+            "city_text": payload.get("city_text"),
+            "web_link": payload.get("web_link"),
+        })
+    return briefs
 
 
 # ---------------------------------------------------------------- events ---
@@ -262,9 +302,35 @@ def main():
     p.add_argument("--kind", default="other"); p.add_argument("--by", default="manual")
     p = sub.add_parser("done")
     p.add_argument("id", type=int); p.add_argument("--note"); p.add_argument("--by", default="manual")
+    sub.add_parser(
+        "reply-briefs", help="City emails waiting for a reply draft, as JSON (local use only)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="""Print the open draft-city-reply tasks as JSON. Local use only: it prints mail
+content, so it refuses to run on GitHub Actions.
+
+For each brief, queue a draft with fw-draft-outbox.py:
+  mailbox             = brief "mailbox"
+  mode                = "reply_all"
+  reply_to_message_id = brief "graph_id"
+  conversation_id     = brief "conversation_id"
+  original_received   = brief "received"
+  html_body           = the answer that "action" asks for
+
+Nothing closes the task automatically. After queuing, check the job with
+fw-draft-outbox.py --status <id>, then close the task (fw_ledger.close_task, or
+the "done" command):
+  done                    -> done <task_id> --note "reply drafted"
+  skipped_already_replied -> done <task_id> --note "already replied"
+  failed or still queued  -> leave the task open
+
+A brief with no "graph_id" cannot be queued; answer it from the mailbox.""")
     a = ap.parse_args()
 
-    if a.cmd == "sync":
+    if a.cmd == "reply-briefs":
+        if os.environ.get("GITHUB_ACTIONS"):
+            sys.exit("reply-briefs prints mail content; it does not run on GitHub Actions")
+        print(json.dumps(reply_briefs(), indent=1, default=str))
+    elif a.cmd == "sync":
         print(f"{len(sync_from_aspire())} FW jobs synced")
     elif a.cmd == "open":
         for t in open_tasks(a.owner):
