@@ -66,7 +66,7 @@ DEADLINES = {
     "enter-po":           ("estimates-proposals", 1),  # after the City's PO email
     "draft-proposal":     ("estimates-proposals", 1),  # after the change order is won (same pass)
     "build-change-order": ("estimates-proposals", 2),  # after the technician's parts are in his notes
-    "schedule-draft":     ("scheduling",         4),
+    "schedule-draft":     ("scheduling",         1),   # owner 2026-12-28: 4 hours was too long
     "schedule-emergency": ("scheduling",         1),
     "completion-email":   ("completion-billing", 8),
     "pre-invoice-check":  ("completion-billing", 8),
