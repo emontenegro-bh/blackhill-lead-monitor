@@ -266,6 +266,12 @@ EXPEDITE_RE = re.compile(r"\b(expedite[ds]?|emergency|safety issue)\b", re.I)
 CANCEL_RE = re.compile(r"\b(disregard|cancel(?:l?ed|ling|lation)?|already (?:been )?(?:repaired|fixed)"
                        r"|no longer (?:need|required))\b", re.I)
 CORRECTION_RE = re.compile(r"\b(?:send|sending|resend)\b.{0,30}\bcorrect", re.I)
+# The City sometimes fixes a PO in a follow-up with none of the usual PO-email
+# wording, e.g. subject "CORRECTION---RE: Work Order ..." and body "My
+# apologies. The PO number is: NNNNN" (2026-12-21). PO_RE needs "PO #" or
+# "PO:", so the first, wrong PO stuck and went out on a completion email.
+PO_FIX_RE = re.compile(r"\bPO\s*(?:number|no\.?|#)?\s*(?:is|should be|should have been)\s*:?\s*#?\s*(\d{4,6})\b", re.I)
+PO_FIX_HINT_RE = re.compile(r"correct|apolog|wrong|typo|mistake", re.I)
 # The City asks for a corrected quote before it will issue the PO, e.g.
 # "Please revise po line that is off .01" (2026-11-04).
 REVISE_RE = re.compile(r"\b(revise|revising|revision|redo(?:ing)? the quote|off by|"
@@ -380,6 +386,18 @@ def inbox_pos():
                 requests[key] = {"wo": wo, "address": addr, "date": day(m["receivedDateTime"])}
             continue
         if kind != "po":
+            # A City correction of an earlier PO. Messages run oldest first,
+            # so this overwrites the wrong PO stored from the first email.
+            fix = PO_FIX_RE.search(top) if sender.endswith(CITY_DOMAIN) else None
+            if fix and (PO_FIX_HINT_RE.search(m.get("subject", "")) or PO_FIX_HINT_RE.search(top)):
+                wo = mon.parse_wo(top, m.get("subject", ""))
+                addr = mon.parse_po_address(top, m.get("subject", ""))
+                hit = {"po": fix.group(1), "date": day(m["receivedDateTime"]), "wo": wo, "corrected": True}
+                if wo:
+                    by_wo[wo] = hit
+                if addr_key(addr):
+                    by_key[addr_key(addr)] = hit
+                log("  PO correction email applied")
             continue
         po = mon.PO_RE.search(top)
         wo = mon.parse_wo(top, m.get("subject", ""))
@@ -1473,16 +1491,16 @@ def wo_po_for(r):
 
 
 def completion_draft(jobs, greeting):
-    """jobs: [{address, po, date}]. The City wants the PO only, not the work
-    order number (owner's instruction, 2026-12-04). One bullet per job, not a
-    table (Evelin, 2026-12-09)."""
+    """jobs: [{address, date}]. Address and completion date only: no work
+    order (owner's instruction, 2026-12-04) and no PO (Evelin, 2026-12-28).
+    One bullet per job, not a table (Evelin, 2026-12-09)."""
     if len(jobs) == 1:
         j = jobs[0]
-        subject = f"Completed: {j['address']}, PO {j['po']}"
+        subject = f"Completed: {j['address']}"
     else:
         subject = f"Completed: {len(jobs)} Irrigation Work Orders, Completion Pictures Attached"
-    items = "".join(f"<li>{escape(str(j['address']))}, PO {escape(str(j['po']))}, "
-                    f"completed {j['date']:%m/%d/%Y}</li>" for j in jobs)
+    items = "".join(f"<li>{escape(str(j['address']))}, completed {j['date']:%m/%d/%Y}</li>"
+                    for j in jobs)
     html = ("<html><body style=\"font-family:Arial,sans-serif;font-size:14px\">"
             f"<p>Hello {escape(greeting)},</p>"
             "<p>The irrigation repairs below have been completed. The completion pictures for each "
@@ -1509,11 +1527,9 @@ def plan_completions(rows, state, now):
         if problem:
             flags.append((r, t, f"Completion email: repair WT {wt} left out, {problem}"))
             continue
-        wo, po, notes = wo_po_for(r)
-        if not po:
-            notes.append(f"Completion draft: no City PO found for WT {wt}; fill it in")
-        for n in notes:
-            flags.append((r, None, n))
+        # The PO is no longer printed on the completion email (2026-12-28),
+        # so a missing or mismatched PO is not flagged here.
+        wo, po, _ = wo_po_for(r)
         try:
             parts_note = cc.task_answer(c["id"], "parts not in aspire")
         except Exception as e:
