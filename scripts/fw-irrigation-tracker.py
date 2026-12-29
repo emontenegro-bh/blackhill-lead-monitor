@@ -1642,20 +1642,32 @@ def address_key(address):
 
 
 def job_in_text(job, text):
-    """True when a normalized mail text mentions the job's PO, or, only for a job
-    with no PO, its street address. The City sends repeat work orders to the
-    same house, so an address match against an earlier job's completion email
-    would hide the new one; when the job has a PO, the PO alone decides."""
+    """True when a normalized mail text already reports this job.
+
+    Since 2026-12-28 completion emails carry no PO, so the match is the street
+    address followed by this job's completion date ("524 lead creek dr,
+    completed 12/28/2026"). The date is what keeps an earlier repair at the
+    same house (the City sends repeat work orders) from hiding a new one.
+    Emails from before the change are still matched by the PO they carried."""
     po = _norm_text(str(job.get("po") or ""))
-    if len(po) >= 4:
-        return bool(re.search(r"(?<![a-z0-9])" + re.escape(po) + r"(?![a-z0-9])", text))
+    if len(po) >= 4 and re.search(r"(?<![a-z0-9])" + re.escape(po) + r"(?![a-z0-9])", text):
+        return True
     key = address_key(job.get("address"))
-    return bool(key) and len(key.split()) >= 2 and key in re.sub(r"[.#]", "", text)
+    d = job.get("date")
+    if not key or len(key.split()) < 2 or not d:
+        return False
+    dates = {f"{d:%m/%d/%Y}", f"{d.month}/{d.day}/{d:%Y}"}
+    flat = re.sub(r"[.#]", "", text)
+    for m in re.finditer(re.escape(key), flat):
+        window = flat[m.end():m.end() + 80]
+        if any(x in window for x in dates):
+            return True
+    return False
 
 
 def fetch_completion_mail(token, folder, since_iso, date_field):
     """Messages in `folder` (sentitems or drafts) since `since_iso` whose subject starts
-    with "Completed:". Returns [(id, normalized subject+body text)]. Raises on failure."""
+    with "Completed:" (after any RE:/FW: prefixes). Returns [(id, normalized subject+body text)]. Raises on failure."""
     # The $filter value has spaces; urllib rejects a raw space in a URL, so encode it.
     flt = urllib.parse.quote(f"{date_field} ge {since_iso}")
     path = (f"/users/{COMPLETION_MAILBOX}/mailFolders/{folder}/messages"
@@ -1667,7 +1679,9 @@ def fetch_completion_mail(token, folder, since_iso, date_field):
             raise RuntimeError(f"{folder} folder not found")
         for m in page.get("value", []):
             subj = (m.get("subject") or "").strip()
-            if subj.lower().startswith("completed:"):
+            # Replies count too: a "RE: Completed: ..." reply-all that adds a
+            # job is a completion report for that job (2026-12-28).
+            if re.sub(r"^((re|fw|fwd)\s*:\s*)+", "", subj, flags=re.I).lower().startswith("completed:"):
                 body = (m.get("body") or {}).get("content") or m.get("bodyPreview") or ""
                 out.append((m.get("id"), _norm_text(subj + " " + body)))
         nxt = page.get("@odata.nextLink")
