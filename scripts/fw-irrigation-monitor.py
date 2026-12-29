@@ -780,6 +780,13 @@ def _post(card):
     Returns True on success. The flow answers 202 with an empty body, so
     there is nothing to read back, and no message id to thread a reply onto.
     """
+    # @mention Evelin on every card so Teams notifies her; without it she had
+    # to open the channel to see new requests and POs (2026-12-29).
+    tag = "<at>Evelin Montenegro</at>"
+    card = dict(card, body=[{"type": "TextBlock", "text": tag, "wrap": True}] + card["body"])
+    card["msteams"] = {"entities": [{"type": "mention", "text": tag,
+                                     "mentioned": {"id": "evelin@blackhilltx.com",
+                                                   "name": "Evelin Montenegro"}}]}
     payload = {
         "type": "message",
         "attachments": [{
