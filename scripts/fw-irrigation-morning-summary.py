@@ -298,6 +298,25 @@ def tasks_section():
 
 # ----------------------------------------------------------------- run ---
 
+def archive_section(state, now):
+    """Did the irrigation@ inbox sweep (mail older than 14 days to Archive, run
+    by the FW monitor once a day) run since the last summary, and how many
+    emails it moved. Read from the monitor's own run log."""
+    mstate = db.load_state("fw-irrigation-monitor", {}) or {}
+    hist = mstate.get("archive_log") or []
+    since = (parse_iso(state["last_summary"]) if state.get("last_summary")
+             else previous_weekday_post(now))
+    recent = [h for h in hist if h.get("at") and parse_iso(h["at"]) > since]
+    if recent:
+        n = sum(h.get("count") or 0 for h in recent)
+        return [f"Inbox archive: ran, {n} email{'' if n == 1 else 's'} older than 14 days moved to Archive"], True
+    if hist:
+        last = hist[-1]
+        return [f"Inbox archive: did NOT run since {md(since.astimezone(CENTRAL))} "
+                f"(last run {last.get('date')}, {last.get('count')} moved)"], False
+    return ["Inbox archive: no run on record"], False
+
+
 def build(state, now):
     """(message lines, sections that failed, unfiled emails or None)."""
     lines, failed, unfiled = [], [], None
@@ -313,6 +332,12 @@ def build(state, now):
         log(f"section inbox: {n} unhandled")
     except Exception as e:
         fail("Inbox", "inbox", e)
+    try:
+        out, ran = archive_section(state, now)
+        lines += out
+        log(f"section archive: {'ran' if ran else 'did not run'}")
+    except Exception as e:
+        fail("Inbox archive", "archive", e)
     try:
         out, n = time_section(now)
         lines += out
