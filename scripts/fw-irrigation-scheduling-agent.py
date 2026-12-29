@@ -153,7 +153,7 @@ def open_task(tid, t):
     job = fw_ledger.job_by_opp(t["opp_no"])
     jid = job["id"] if job else None
     kind = "schedule-emergency" if t["emergency"] else "schedule-draft"
-    action = f"Get the {t['kind']} on the schedule (WT {t['number']})"
+    action = f"Put the {t['kind']} on Aaron's scheduling draft (WT {t['number']})"
     ref = f"wt:{tid}"
     made = fw_ledger.add_task(AGENT, action, kind, jid, AGENT, ref)
     if not made:        # this ticket had a task before and needs scheduling again
@@ -197,10 +197,14 @@ def run_agent(run):
         run.records = len(needed)
 
     tasks = ticket_tasks()
-    to_open = [tid for tid in needed if tid not in tasks]
-    to_close = closures(api, tasks, needed, held, opps)
     listed = set(db.load_state(STATE_KEY, {}).get("listed", []))
     new = [tid for tid in needed if tid not in listed]
+    # The deadline is for getting the job onto Aaron's draft (1 business hour,
+    # owner 2026-12-28), so a task opens only for a ticket not on the draft yet
+    # and closes once the draft carries it. The draft keeps listing the ticket
+    # until it has a visit.
+    to_open = [tid for tid in new if tid not in tasks]
+    to_close = closures(api, tasks, needed, held, opps)
 
     if DRY_RUN:
         subject, html = tracker.schedule_draft(assess_lines, repair_lines)
@@ -240,6 +244,18 @@ def run_agent(run):
             subject, html = tracker.schedule_draft(assess_lines, repair_lines)
             quietly(tracker.upsert_schedule_draft, token, subject, html)
             log("Schedule draft is current")
+            drafted = 0
+            for tid, task in ticket_tasks().items():
+                if tid in needed:
+                    try:
+                        fw_ledger.close_task(task["id"], "done", "on Aaron's draft")
+                        fw_ledger.add_event(AGENT, "task-done", f"{task['action']} (on Aaron's draft)",
+                                            task.get("job_id"), task.get("source_ref"))
+                        drafted += 1
+                    except Exception as e:
+                        failed += 1
+                        log(f"could not close one task: {type(e).__name__}")
+            log(f"Tasks closed as drafted: {drafted}")
             if new:
                 jobs = len({needed[tid]["opp_no"] for tid in new})
                 rush = " Includes an emergency." if any(needed[tid]["emergency"] for tid in new) else ""
