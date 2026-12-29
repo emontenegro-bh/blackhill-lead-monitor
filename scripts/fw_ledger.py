@@ -51,7 +51,7 @@ AGENTS = {
     # only added a place for work to stall (owner, 2026-12-28).
     "estimates-proposals": "FW Irrigation Estimates & Proposals Agent: change order from the technician's parts, "
                            "the City proposal draft (after checking Sent), and PO entry",
-    "scheduling":  "The daily scheduling draft for the ops manager",
+    "scheduling":  "FW Irrigation Scheduling Agent: keeps the ops manager's scheduling draft current",
     "completion-billing": "Completion emails, pre-invoice check, the ready-to-invoice list",
     "coordinator": "Runs the Aspire screens for the other agents; posts the Teams summary",
 }

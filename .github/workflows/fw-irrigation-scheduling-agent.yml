@@ -1,0 +1,64 @@
+name: FW Irrigation Scheduling Agent
+
+# One of the FW irrigation agents (roster and deadlines: scripts/fw_ledger.py).
+# Finds tickets that need to be on the schedule, keeps a task for each in the
+# shared job record (Supabase fw_tasks), and creates or updates the ops
+# manager's scheduling draft. It never sends email and never changes Aspire.
+#
+# GitHub drops scheduled runs under load (see CLAUDE.md); point cron-job.org
+# at workflow_dispatch for the real cadence. Every run is a full recompute, so
+# a missed slot is caught up by the next one. Off-:00 minutes on purpose.
+
+on:
+  schedule:
+    - cron: '13,28,43,58 13-23 * * 1-5'    # ~7am-6pm Central
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'run | dry-run (compute only, write nothing but the private result)'
+        required: false
+        type: choice
+        options: [run, dry-run]
+        default: run
+
+concurrency:
+  group: fw-irrigation-scheduling-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install openpyxl msal pillow
+      - name: Run
+        env:
+          ASPIRE_REPORTING_CLIENT_ID: ${{ secrets.ASPIRE_REPORTING_CLIENT_ID }}
+          ASPIRE_REPORTING_SECRET: ${{ secrets.ASPIRE_REPORTING_SECRET }}
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+          MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          FW_TEAMS_WEBHOOK_URL: ${{ secrets.FW_TEAMS_WEBHOOK_URL }}
+        run: |
+          FLAG=""
+          if [ "${{ github.event.inputs.mode }}" = "dry-run" ]; then FLAG="--dry-run"; fi
+          python scripts/fw-irrigation-scheduling-agent.py $FLAG
+
+  notify-failure:
+    needs: [agent]
+    if: failure() || cancelled()
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      workflow_name: "FW Irrigation Scheduling Agent"
+    secrets: inherit
