@@ -81,7 +81,7 @@ def city_messages(token):
     since = (datetime.now(timezone.utc) - timedelta(minutes=LOOKBACK_MINUTES)).strftime("%Y-%m-%dT%H:%M:%SZ")
     url = (f"https://graph.microsoft.com/v1.0/users/{mon.MAILBOX}/messages"
            f"?$filter=receivedDateTime%20ge%20{since}"
-           f"&$select=id,internetMessageId,subject,from,receivedDateTime,webLink"
+           f"&$select=id,internetMessageId,conversationId,subject,from,receivedDateTime,webLink"
            f"&$orderby=receivedDateTime%20asc&$top=200")
     out = []
     while url:
@@ -227,6 +227,41 @@ def load_body(token, m):
     m["_wos"] = set(WO_RE.findall((m.get("subject") or "") + " " + m["_top"]))
 
 
+CITY_TEXT_MAX = 1500
+
+
+def city_text(top):
+    """The City's own new words, without image placeholders or blank runs."""
+    text = re.sub(r"\[cid:[^\]]*\]", "", top or "")
+    text = "\n".join(s for s in (line.strip() for line in text.splitlines()) if s)
+    return text[:CITY_TEXT_MAX].rstrip()
+
+
+def event_payload(m, res, late):
+    """What goes on the job's City-email event. It holds mail content: it lives
+    in the private database and is never printed."""
+    sender = (m.get("from") or {}).get("emailAddress") or {}
+    return {"subject": m.get("subject") or "", "web_link": m.get("webLink"), "po": res.get("po"),
+            "work_order": res.get("work_order"), "report_late": late,
+            # for drafting a reply on a machine that cannot read mail
+            "graph_id": m.get("id"), "conversation_id": m.get("conversationId"),
+            "received": m.get("receivedDateTime"), "sender": sender.get("name"),
+            "city_text": city_text(m.get("_top"))}
+
+
+def handoffs_of(res):
+    """The classifier's handoffs. A judgment call gets no reply draft, and a
+    reply draft always goes to the coordinator."""
+    out = []
+    for h in res.get("handoffs") or []:
+        if h.get("kind") == fw_ledger.REPLY_KIND:
+            if res.get("needs_evelin"):
+                continue
+            h = dict(h, owner=fw_ledger.DEADLINES[fw_ledger.REPLY_KIND][0])
+        out.append(h)
+    return out
+
+
 def file_message(token, m, jobs, later=None):
     body, top = m["_body"], m["_top"]
     subject = m.get("subject") or ""
@@ -249,15 +284,14 @@ def file_message(token, m, jobs, later=None):
     jid = job["id"] if job else None
     ref = m.get("internetMessageId") or m["id"]
     fw_ledger.add_event(AGENT, f"city-{res['kind']}", line, jid, ref,
-                        {"subject": subject, "web_link": m.get("webLink"), "po": res.get("po"),
-                         "work_order": res.get("work_order"), "report_late": late})
+                        event_payload(m, res, late))
     extra = []
     if res.get("needs_evelin"):
         t = fw_ledger.add_task("evelin", f"Decide: {res['recommendation']}", "decide-city-email",
                                jid, AGENT, ref)
         if t:
             extra.append(f"   Your call, due {fw_ledger.fmt_due(t['due_at'])}")
-    for h in res.get("handoffs") or []:
+    for h in handoffs_of(res):
         kind = h.get("kind") if h.get("kind") in fw_ledger.DEADLINES else "other"
         owner = h.get("owner") if h.get("owner") in fw_ledger.AGENTS else None
         t = fw_ledger.add_task(owner, h.get("action") or res["recommendation"], kind, jid, AGENT, ref)
