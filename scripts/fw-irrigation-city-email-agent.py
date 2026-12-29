@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FW City mail agent: files every City email on its job and recommends what to do.
+"""FW Irrigation City Email Agent: files every City email on its job and recommends what to do.
 
 One of the FW irrigation agents (roster and deadlines in fw_ledger.py). Its
 whole job, and nothing else:
@@ -24,9 +24,9 @@ fw-irrigation-monitor.py still creates the Aspire opportunity and the Teams
 card for a new quote request. This agent does not duplicate that: for a new
 request it files the event and leaves the opportunity to the monitor.
 
-  python3 fw-city-mail-agent.py              # normal run
-  python3 fw-city-mail-agent.py --dry-run    # classify and print; write and post nothing
-  python3 fw-city-mail-agent.py --overdue    # deadline report: post overdue tasks (twice a day)
+  python3 fw-irrigation-city-email-agent.py              # normal run
+  python3 fw-irrigation-city-email-agent.py --dry-run    # classify and print; write and post nothing
+  python3 fw-irrigation-city-email-agent.py --overdue    # deadline report: post overdue tasks (twice a day)
 """
 import importlib.util
 import json
@@ -304,7 +304,7 @@ def run_mail():
             lines.append(f"Could not file a City email ('{(m.get('subject') or '')[:80]}'); check it by hand.")
             mention = True
     if lines:
-        post([f"City mail agent: {len(todo)} new City email(s) filed"] + lines, mention)
+        post([f"FW Irrigation City Email Agent: {len(todo)} new City email(s) filed"] + lines, mention)
     return 0
 
 
@@ -338,6 +338,6 @@ if IN_CI:
 
 
 if __name__ == "__main__":
-    name = "fw-city-mail-agent" + ("-overdue" if OVERDUE else "")
+    name = "fw-irrigation-city-email-agent" + ("-overdue" if OVERDUE else "")
     with db.track(name):
         sys.exit(run_overdue() if OVERDUE else run_mail())

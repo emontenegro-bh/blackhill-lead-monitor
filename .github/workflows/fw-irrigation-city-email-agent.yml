@@ -1,4 +1,4 @@
-name: FW City Mail Agent
+name: FW Irrigation City Email Agent
 
 # One of the FW irrigation agents (roster and deadlines: scripts/fw_ledger.py).
 # Files every City email in the irrigation mailbox on its job in the shared
@@ -16,8 +16,6 @@ name: FW City Mail Agent
 # up by the next run, never filed twice. Off-:00 minutes on purpose.
 
 on:
-  push:                                  # TEMP: branch test only, dry run; remove before merge
-    branches: [feat/fw-job-ledger]
   schedule:
     - cron: '8,23,38,53 13-23 * * 1-5'    # mail, ~7am-6pm Central
     - cron: '37 14 * * 1-5'               # deadline report, 8:37am CST
@@ -34,7 +32,7 @@ on:
         default: ''
 
 concurrency:
-  group: fw-city-mail-agent
+  group: fw-irrigation-city-email-agent
   cancel-in-progress: false
 
 permissions:
@@ -69,17 +67,16 @@ jobs:
           case "${{ github.event.schedule }}" in
             '37 14 * * 1-5'|'7 19 * * 1-5') FLAG="--overdue" ;;
           esac
-          [ "${{ github.event_name }}" = "push" ] && FLAG="--dry-run"
           case "${{ github.event.inputs.mode }}" in
             dry-run) FLAG="--dry-run" ;;
             overdue) FLAG="--overdue" ;;
           esac
-          python scripts/fw-city-mail-agent.py $FLAG
+          python scripts/fw-irrigation-city-email-agent.py $FLAG
 
   notify-failure:
     needs: [agent]
     if: failure() || cancelled()
     uses: ./.github/workflows/notify-failure.yml
     with:
-      workflow_name: "FW City Mail Agent"
+      workflow_name: "FW Irrigation City Email Agent"
     secrets: inherit

@@ -4,7 +4,7 @@
 --
 -- WHY THIS EXISTS
 --
--- The FW irrigation work is split across several agents (City mail,
+-- The FW irrigation work is split across several agents (FW Irrigation City Email,
 -- estimating, proposals and POs, scheduling, completion and billing, and a
 -- coordinator that drives the Aspire screens). Each agent owns its own tasks,
 -- and they hand work to each other through these three tables. Before this,

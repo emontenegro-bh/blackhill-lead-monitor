@@ -45,7 +45,7 @@ DAY_START, DAY_END = 8, 17                           # business hours, Central
 # report, agree on the same clock.
 
 AGENTS = {
-    "city-mail":   "Reads every City email in irrigation@, files it on the job, recommends what to do",
+    "city-mail":   "FW Irrigation City Email Agent: reads every City email in irrigation@, files it on the job, recommends what to do",
     "estimating":  "Change orders: the technician's parts and verified time onto the repair service",
     "proposals-po": "Proposal drafts to the City (after checking Sent), PO entry",
     "scheduling":  "The daily scheduling draft for the ops manager",
