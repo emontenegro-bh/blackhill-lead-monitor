@@ -189,8 +189,8 @@ WEEKDAY_ONLY = {"crew-location", "phone-lead-staleness-check",
 
 # Scripts wrapped in db.track() but NOT expected on a schedule go here, so the
 # liveness check stays silent about them instead of reporting a permanent
-# overdue. Empty today; kept as the documented place to put one.
-ON_DEMAND_SCRIPTS = set()
+# overdue.
+ON_DEMAND_SCRIPTS = {"fw-draft-outbox"}
 
 # KNOWN BLIND SPOTS -- none left among scheduled scripts as of 2026-08-27.
 #

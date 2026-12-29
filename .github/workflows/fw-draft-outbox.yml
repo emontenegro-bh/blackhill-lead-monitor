@@ -1,0 +1,43 @@
+name: FW Draft Outbox
+
+# Creates the Outlook drafts a machine without a Microsoft sign-in queued in
+# Supabase (fw-draft-outbox). Drafts only; nothing is sent. The machine
+# dispatches this right after queuing; the schedule is a backstop in case a
+# dispatch is lost, and retries failed jobs.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '13,43 12-23 * * 1-5'
+
+concurrency:
+  group: fw-draft-outbox
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install msal openpyxl
+      - name: Create queued drafts
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+          MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+        run: python scripts/fw-draft-outbox.py
+
+  notify-failure:
+    needs: [deliver]
+    if: failure() || cancelled()
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      workflow_name: "FW Draft Outbox"
+    secrets: inherit
