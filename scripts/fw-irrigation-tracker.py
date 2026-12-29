@@ -1491,16 +1491,16 @@ def wo_po_for(r):
 
 
 def completion_draft(jobs, greeting):
-    """jobs: [{address, po, date}]. The City wants the PO only, not the work
-    order number (owner's instruction, 2026-12-04). One bullet per job, not a
-    table (Evelin, 2026-12-09)."""
+    """jobs: [{address, date}]. Address and completion date only: no work
+    order (owner's instruction, 2026-12-04) and no PO (Evelin, 2026-12-28).
+    One bullet per job, not a table (Evelin, 2026-12-09)."""
     if len(jobs) == 1:
         j = jobs[0]
-        subject = f"Completed: {j['address']}, PO {j['po']}"
+        subject = f"Completed: {j['address']}"
     else:
         subject = f"Completed: {len(jobs)} Irrigation Work Orders, Completion Pictures Attached"
-    items = "".join(f"<li>{escape(str(j['address']))}, PO {escape(str(j['po']))}, "
-                    f"completed {j['date']:%m/%d/%Y}</li>" for j in jobs)
+    items = "".join(f"<li>{escape(str(j['address']))}, completed {j['date']:%m/%d/%Y}</li>"
+                    for j in jobs)
     html = ("<html><body style=\"font-family:Arial,sans-serif;font-size:14px\">"
             f"<p>Hello {escape(greeting)},</p>"
             "<p>The irrigation repairs below have been completed. The completion pictures for each "
@@ -1527,11 +1527,9 @@ def plan_completions(rows, state, now):
         if problem:
             flags.append((r, t, f"Completion email: repair WT {wt} left out, {problem}"))
             continue
-        wo, po, notes = wo_po_for(r)
-        if not po:
-            notes.append(f"Completion draft: no City PO found for WT {wt}; fill it in")
-        for n in notes:
-            flags.append((r, None, n))
+        # The PO is no longer printed on the completion email (2026-12-28),
+        # so a missing or mismatched PO is not flagged here.
+        wo, po, _ = wo_po_for(r)
         try:
             parts_note = cc.task_answer(c["id"], "parts not in aspire")
         except Exception as e:
