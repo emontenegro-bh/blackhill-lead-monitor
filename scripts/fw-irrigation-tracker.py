@@ -266,6 +266,12 @@ EXPEDITE_RE = re.compile(r"\b(expedite[ds]?|emergency|safety issue)\b", re.I)
 CANCEL_RE = re.compile(r"\b(disregard|cancel(?:l?ed|ling|lation)?|already (?:been )?(?:repaired|fixed)"
                        r"|no longer (?:need|required))\b", re.I)
 CORRECTION_RE = re.compile(r"\b(?:send|sending|resend)\b.{0,30}\bcorrect", re.I)
+# The City sometimes fixes a PO in a follow-up with none of the usual PO-email
+# wording, e.g. subject "CORRECTION---RE: Work Order ..." and body "My
+# apologies. The PO number is: NNNNN" (2026-12-21). PO_RE needs "PO #" or
+# "PO:", so the first, wrong PO stuck and went out on a completion email.
+PO_FIX_RE = re.compile(r"\bPO\s*(?:number|no\.?|#)?\s*(?:is|should be|should have been)\s*:?\s*#?\s*(\d{4,6})\b", re.I)
+PO_FIX_HINT_RE = re.compile(r"correct|apolog|wrong|typo|mistake", re.I)
 # The City asks for a corrected quote before it will issue the PO, e.g.
 # "Please revise po line that is off .01" (2026-11-04).
 REVISE_RE = re.compile(r"\b(revise|revising|revision|redo(?:ing)? the quote|off by|"
@@ -380,6 +386,18 @@ def inbox_pos():
                 requests[key] = {"wo": wo, "address": addr, "date": day(m["receivedDateTime"])}
             continue
         if kind != "po":
+            # A City correction of an earlier PO. Messages run oldest first,
+            # so this overwrites the wrong PO stored from the first email.
+            fix = PO_FIX_RE.search(top) if sender.endswith(CITY_DOMAIN) else None
+            if fix and (PO_FIX_HINT_RE.search(m.get("subject", "")) or PO_FIX_HINT_RE.search(top)):
+                wo = mon.parse_wo(top, m.get("subject", ""))
+                addr = mon.parse_po_address(top, m.get("subject", ""))
+                hit = {"po": fix.group(1), "date": day(m["receivedDateTime"]), "wo": wo, "corrected": True}
+                if wo:
+                    by_wo[wo] = hit
+                if addr_key(addr):
+                    by_key[addr_key(addr)] = hit
+                log("  PO correction email applied")
             continue
         po = mon.PO_RE.search(top)
         wo = mon.parse_wo(top, m.get("subject", ""))
