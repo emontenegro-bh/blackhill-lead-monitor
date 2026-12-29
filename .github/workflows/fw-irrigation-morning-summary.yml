@@ -1,0 +1,72 @@
+name: FW Irrigation Morning Summary
+
+# One Teams message every weekday at about 7:30am Central
+# (scripts/fw-irrigation-morning-summary.py). Read-only: it never sends or
+# drafts email and never changes Aspire.
+#
+# Primary trigger: an external scheduler POSTing workflow_dispatch at 7:30
+# America/Chicago, Mon-Fri, body {"ref":"main"} (see CLAUDE.md on why GitHub's
+# own cron is not relied on). The cron below is the backstop: it has a slot for
+# each of daylight and standard time, the script refuses to post before 7:30
+# Central on a backup run, and it posts at most once per Central day.
+
+on:
+  schedule:
+    - cron: '33 12,13 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'post | dry-run (save the message privately, post nothing)'
+        required: false
+        type: choice
+        options: [post, dry-run]
+        default: post
+      force:
+        description: 'Post even if already posted today'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: fw-irrigation-morning-summary
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install msal openpyxl pillow
+      - name: Run
+        env:
+          ASPIRE_REPORTING_CLIENT_ID: ${{ secrets.ASPIRE_REPORTING_CLIENT_ID }}
+          ASPIRE_REPORTING_SECRET: ${{ secrets.ASPIRE_REPORTING_SECRET }}
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+          MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          FW_TEAMS_WEBHOOK_URL: ${{ secrets.FW_TEAMS_WEBHOOK_URL }}
+        run: |
+          FLAG=""
+          if [ "${{ github.event_name }}" = "schedule" ]; then FLAG="--backup"; fi
+          if [ "${{ inputs.mode }}" = "dry-run" ]; then FLAG="--dry-run"; fi
+          if [ "${{ inputs.force }}" = "true" ]; then FLAG="$FLAG --force"; fi
+          python scripts/fw-irrigation-morning-summary.py $FLAG
+
+  notify-failure:
+    needs: [summary]
+    if: failure() || cancelled()
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      workflow_name: "FW Irrigation Morning Summary"
+    secrets: inherit
