@@ -46,8 +46,11 @@ DAY_START, DAY_END = 8, 17                           # business hours, Central
 
 AGENTS = {
     "city-mail":   "FW Irrigation City Email Agent: reads every City email in irrigation@, files it on the job, recommends what to do",
-    "estimating":  "Change orders: the technician's parts and verified time onto the repair service",
-    "proposals-po": "Proposal drafts to the City (after checking Sent), PO entry",
+    # One agent for estimate -> proposal -> PO: they are back-to-back steps on
+    # the same job in the same Aspire screens, so a handoff between two agents
+    # only added a place for work to stall (owner, 2026-12-28).
+    "estimates-proposals": "FW Irrigation Estimates & Proposals Agent: change order from the technician's parts, "
+                           "the City proposal draft (after checking Sent), and PO entry",
     "scheduling":  "The daily scheduling draft for the ops manager",
     "completion-billing": "Completion emails, pre-invoice check, the ready-to-invoice list",
     "coordinator": "Runs the Aspire screens for the other agents; posts the Teams summary",
@@ -57,9 +60,12 @@ DEADLINES = {
     # kind:               (owner,             business hours)
     "report-city-email":  ("city-mail",          1),   # every City email filed + recommendation
     "decide-city-email":  ("evelin",             4),   # her call on that recommendation
-    "enter-po":           ("proposals-po",       2),
-    "draft-proposal":     ("proposals-po",       4),   # after the change order is won
-    "build-change-order": ("estimating",         8),   # after the assessment time is verified
+    # Deadlines are alarms, not waits: the agent does the work as soon as it
+    # runs. Hours count business hours only, so they cover the gap until the
+    # next Aspire session (the morning login run or a live session).
+    "enter-po":           ("estimates-proposals", 1),  # after the City's PO email
+    "draft-proposal":     ("estimates-proposals", 1),  # after the change order is won (same pass)
+    "build-change-order": ("estimates-proposals", 2),  # after the technician's parts are in his notes
     "schedule-draft":     ("scheduling",         4),
     "schedule-emergency": ("scheduling",         1),
     "completion-email":   ("completion-billing", 8),
