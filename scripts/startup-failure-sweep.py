@@ -164,6 +164,9 @@ EXPECTED_CADENCE_HOURS = {
     "crew-location": 26,
     # cron 23 13 * * 1-5 -- weekdays. Business hours for the same reason.
     "phone-lead-staleness-check": 26,
+    # Weekday mornings. Business hours, so one missed morning alerts the same
+    # or next day and a weekend never does.
+    "fw-irrigation-morning-summary": 26,
     # cron 0 16 * * 1,3,5 -- Mon/Wed/Fri. Worst gap is Fri -> Mon, 72h.
     "gbp-scheduled-poster": 76,
     # weekly Monday.
@@ -181,7 +184,8 @@ EXPECTED_CADENCE_HOURS = {
 # so the weekend does not count against them and a single missed weekday still
 # alerts the next day.
 WEEKDAY_ONLY = {"crew-location", "phone-lead-staleness-check",
-                "fw-irrigation-city-email-agent", "FW Irrigation Scheduling Agent"}
+                "fw-irrigation-city-email-agent", "FW Irrigation Scheduling Agent",
+                "fw-irrigation-morning-summary"}
 
 # Scripts wrapped in db.track() but NOT expected on a schedule go here, so the
 # liveness check stays silent about them instead of reporting a permanent
