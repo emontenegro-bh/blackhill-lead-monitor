@@ -304,7 +304,9 @@ def run_mail():
             lines.append(f"Could not file a City email ('{(m.get('subject') or '')[:80]}'); check it by hand.")
             mention = True
     if lines:
-        post([f"FW Irrigation City Email Agent: {len(todo)} new City email(s) filed"] + lines, mention)
+        # Every filing post @mentions Evelin so Teams notifies her (2026-12-29);
+        # `mention` still marks whether one of them needs her decision.
+        post([f"FW Irrigation City Email Agent: {len(todo)} new City email(s) filed"] + lines, True)
     return 0
 
 
@@ -323,7 +325,7 @@ def run_overdue():
     lines = [f"FW deadlines: {len(over)} overdue, {len(soon)} due within 2 business hours"]
     lines += ["OVERDUE " + fw_ledger.fmt_task(t) for t in over]
     lines += ["Due soon " + fw_ledger.fmt_task(t) for t in soon]
-    post(lines, any(t["owner"] == "evelin" for t in over))
+    post(lines, True)                # anything overdue or due soon notifies her
     return 0
 
 
