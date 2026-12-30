@@ -49,8 +49,11 @@ def _timeout_handler(signum, frame):
     log("TIMEOUT: Script exceeded time limit")
     sys.exit(1)
 
-signal.signal(signal.SIGALRM, _timeout_handler)
-signal.alarm(300)
+# SIGALRM does not exist on Windows, where the always-on run machine calls
+# this script; there the run's own wrapper enforces the time limit.
+if hasattr(signal, "SIGALRM"):
+    signal.signal(signal.SIGALRM, _timeout_handler)
+    signal.alarm(300)
 
 # --- Config ---
 CONFIG_FILE = os.path.expanduser("~/.config/aspire/config.json")
