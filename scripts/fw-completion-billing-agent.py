@@ -457,7 +457,8 @@ Answer with JSON only:
 {"class": "invoiced" | "paid" | "question" | "other",
  "jobs": [opp numbers the reply is about; [] if it is about all of them or you cannot tell],
  "summary": "one plain sentence saying what the reply says"}
-"invoiced": the invoices were made or sent. "paid": payment was received or is confirmed
+"invoiced": the invoices were made or sent. A bare "Done", "Completed", "Sent" or
+"Invoiced" (with or without a thank-you) is "invoiced": it answers the list. "paid": payment was received or is confirmed
 scheduled. "question": anything asking for an answer, a decision, or something from the
 reader. "other": everything else, including a problem, a delay, or an unclear reply.
 If a reply both reports progress and asks something, it is "question"."""
@@ -490,7 +491,19 @@ def sent_lists(mail):
             if is_list_subject(m.get("subject")) and addresses(m) & billing_addresses()]
 
 
-def replies_duty(mail, by_opp, state, report):
+def sent_invoice_opps(invoices, opps):
+    """Opp numbers with at least one non-void invoice Aspire shows as emailed."""
+    out = set()
+    for inv in invoices:
+        if inv.get("InvoiceVoid") == "Y" or inv.get("EmailStatus") != "Sent":
+            continue
+        for link in inv.get("InvoiceOpportunities") or []:
+            if link.get("OpportunityID") in opps:
+                out.add(int(opps[link["OpportunityID"]]["OpportunityNumber"]))
+    return out
+
+
+def replies_duty(mail, by_opp, state, report, invoices=(), opps=None):
     sent = sent_lists(mail)
     drafts = [m for m in mail.messages(mail.owner, "drafts", None, 0) if is_list_subject(m.get("subject"))]
     threads = {}
@@ -532,7 +545,19 @@ def replies_duty(mail, by_opp, state, report):
             ids = [job_id(j["opp"]) for j in about] or [None]
             for jid in ids:
                 fw_ledger.add_event(AGENT, f"carlos-{cls}", summary, jid, ref)
-            if cls in ("question", "other"):
+            if cls == "invoiced" and opps:
+                # Evelin, 2026-12-30: when Carlos says done, check Aspire and
+                # bring it to her only if an invoice is missing or unsent.
+                sent = sent_invoice_opps(invoices, opps)
+                missing = [j for j in about if j["opp"] not in sent]
+                if missing and open_task(
+                        "decide-carlos-reply",
+                        "Carlos said done, but Aspire shows no sent invoice for "
+                        + ", ".join(f"#{j['opp']}" for j in missing), ids[0], ref, report):
+                    report["needs"].append(
+                        "Carlos said done, but no sent invoice in Aspire for "
+                        + ", ".join(f"#{j['opp']} {j['address']}" for j in missing))
+            elif cls in ("question", "other"):
                 if open_task("decide-carlos-reply", f"Answer Carlos: {res.get('summary') or 'see his reply'}",
                              ids[0], ref, report):
                     where = ", ".join(j["address"] for j in about[:5]) or "no job matched"
@@ -630,7 +655,7 @@ def run_agent(run):
     broken = []
     for name, duty in (
             ("past due", lambda: pastdue_duty(mail, due, state, now_central, report)),
-            ("replies", lambda: replies_duty(mail, by_opp, state, report)),
+            ("replies", lambda: replies_duty(mail, by_opp, state, report, invoices, opps)),
             ("stuck jobs", lambda: stuck_duty(mail, rows, due, state, report)),
             ("over PO", lambda: over_po_duty(api, mail, rows, state, report))):
         try:
