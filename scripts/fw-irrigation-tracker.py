@@ -25,7 +25,7 @@ Usage:
   python3 fw-irrigation-tracker.py --force --drafts=schedule,completion
 """
 
-import io, json, os, re, sys, signal, smtplib, urllib.request, urllib.error, urllib.parse
+import io, json, os, re, sys, time, signal, smtplib, urllib.request, urllib.error, urllib.parse
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from email.mime.text import MIMEText
@@ -110,6 +110,24 @@ def load_config():
     return cfg
 
 
+# Aspire caps requests per second and per minute, and every automation shares the
+# cap. Four waits, 65s in all, outlast a full minute's cap.
+RATE_LIMIT_WAITS = (5, 10, 20, 30)
+
+
+def aspire_open(req):
+    """Read a request, waiting and retrying only when Aspire answers 429."""
+    for wait in RATE_LIMIT_WAITS + (None,):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or wait is None:
+                raise
+            print(f"Aspire rate limit: retrying in {wait}s", file=sys.stderr, flush=True)
+            time.sleep(wait)
+
+
 class Aspire:
     def __init__(self, config):
         self.base = config["api_base_url"].rstrip("/")
@@ -117,15 +135,13 @@ class Aspire:
                            "Secret": config["api_secret"]}).encode()
         req = urllib.request.Request(f"{self.base}/Authorization", data=data,
                                      headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            self.token = json.loads(resp.read().decode())["Token"]
+        self.token = aspire_open(req)["Token"]
 
     def get(self, endpoint, odata_filter):
         url = f"{self.base}/{endpoint}?$filter={urllib.parse.quote(odata_filter)}"
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {self.token}"})
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                return json.loads(resp.read().decode())
+            return aspire_open(req)
         except urllib.error.HTTPError as e:
             body = e.read().decode() if e.fp else ""
             raise RuntimeError(f"{endpoint} {e.code}: {body[:300]}") from e
