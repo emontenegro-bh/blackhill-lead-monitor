@@ -309,6 +309,31 @@ SURFACE_WATCH_STATE = "fw-surface-watch"
 SURFACE_SLOTS = [(7, 0), (10, 0), (13, 0), (15, 30)]   # Task Scheduler times, Central
 
 
+SURFACE_JOBS = "creates opportunities, enters POs, builds change orders and proposals"
+
+
+def next_surface_run(now=None):
+    """The next scheduled Surface run as "Today 1:00 PM", "Tomorrow 7:00 AM" or
+    "Monday 7:00 AM". Task Scheduler fires on every weekday, so only weekends
+    are skipped."""
+    c = (now or datetime.now(timezone.utc)).astimezone(CENTRAL)
+    for days in range(8):
+        d = c.date() + timedelta(days=days)
+        if d.weekday() >= 5:
+            continue
+        for h, m in SURFACE_SLOTS:
+            slot = datetime(d.year, d.month, d.day, h, m, tzinfo=CENTRAL)
+            if slot > c:
+                when = slot.strftime("%I:%M %p").lstrip("0")
+                day = "Today" if days == 0 else "Tomorrow" if days == 1 else slot.strftime("%A")
+                return f"{day} {when}"
+    return ""
+
+
+def next_surface_line(now=None):
+    return f"Next Surface run: {next_surface_run(now)} ({SURFACE_JOBS})"
+
+
 def heartbeat(stage):
     s = db.load_state(SURFACE_STATE, {}) or {}
     s[stage] = _now()

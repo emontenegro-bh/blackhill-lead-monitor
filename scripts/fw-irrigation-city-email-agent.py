@@ -220,6 +220,19 @@ def post(lines, mention):
 WO_RE = re.compile(r"\b(\d{2}-\d{5,7})\b")
 
 
+# Evelin, 2026-12-30: City work order numbers mean nothing to her and the City
+# reuses them, so they never appear in a Teams post (the model sometimes
+# quotes them anyway).
+_WO_PHRASE = re.compile(
+    r"\s*(?:\bfor\s+|\bon\s+|\()?\b(?:WO|work\s+order)\s*(?:#|no\.?|number)?\s*:?\s*\d{2}-\d{5,7}\)?", re.I)
+
+
+def no_wo(text):
+    text = _WO_PHRASE.sub("", text or "")
+    text = WO_RE.sub("", text)
+    return re.sub(r"\s{2,}", " ", re.sub(r"\s+([,.;:)])", r"\1", text)).strip()
+
+
 def load_body(token, m):
     full = mon.fetch_full(token, m["id"])
     body = mon.html_to_text(((full or {}).get("body") or {}).get("content") or "")
@@ -273,7 +286,7 @@ def file_message(token, m, jobs, later=None):
     due = fw_ledger.due_for("report-city-email", received)
     late = datetime.now(timezone.utc) > due
     where = f"#{job['opp_number']} {job['address']}" if job else "(no job matched)"
-    line = f"{where}: {res['summary']} Recommend: {res['recommendation']}"
+    line = f"- {where}: {no_wo(res['summary'])}\n   Recommend: {no_wo(res['recommendation'])}"
 
     if DRY_RUN:
         log(f"{res['kind']}: matched={'yes' if job else 'no'} needs_owner={bool(res.get('needs_evelin'))} "
@@ -296,7 +309,7 @@ def file_message(token, m, jobs, later=None):
         owner = h.get("owner") if h.get("owner") in fw_ledger.AGENTS else None
         t = fw_ledger.add_task(owner, h.get("action") or res["recommendation"], kind, jid, AGENT, ref)
         if t:
-            extra.append(f"   {t['owner']}: {t['action']}, due {fw_ledger.fmt_due(t['due_at'])}")
+            extra.append(f"   {t['owner']}: {no_wo(t['action'])}, due {fw_ledger.fmt_due(t['due_at'])}")
     db.mark_processed(AGENT, [ref], note=res["kind"])
     return "\n".join([line] + extra), bool(res.get("needs_evelin"))
 
@@ -340,7 +353,8 @@ def run_mail():
     if lines:
         # Every filing post @mentions Evelin so Teams notifies her (2026-12-29);
         # `mention` still marks whether one of them needs her decision.
-        post([f"FW Irrigation City Email Agent: {len(todo)} new City email(s) filed"] + lines, True)
+        post([f"FW Irrigation City Email Agent: {len(todo)} new City email(s) filed"] + lines
+             + [fw_ledger.next_surface_line()], True)
     return 0
 
 
