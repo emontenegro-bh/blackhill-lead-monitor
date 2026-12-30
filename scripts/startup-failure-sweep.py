@@ -178,6 +178,7 @@ EXPECTED_CADENCE_HOURS = {
     # dispatcher inside one working morning.
     "fw-irrigation-city-email-agent": 2,
     "FW Irrigation Scheduling Agent": 2,
+    "FW Irrigation Completion & Billing Agent": 2,
 }
 
 # Scripts that only run Mon-Fri. Their silence is measured in business hours,
@@ -185,7 +186,7 @@ EXPECTED_CADENCE_HOURS = {
 # alerts the next day.
 WEEKDAY_ONLY = {"crew-location", "phone-lead-staleness-check",
                 "fw-irrigation-city-email-agent", "FW Irrigation Scheduling Agent",
-                "fw-irrigation-morning-summary"}
+                "fw-irrigation-morning-summary", "FW Irrigation Completion & Billing Agent"}
 
 # Scripts wrapped in db.track() but NOT expected on a schedule go here, so the
 # liveness check stays silent about them instead of reporting a permanent

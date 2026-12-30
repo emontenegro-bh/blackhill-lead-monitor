@@ -1,0 +1,68 @@
+name: FW Irrigation Completion & Billing Agent
+
+# One of the FW irrigation agents (roster and deadlines: scripts/fw_ledger.py).
+# Drafts the past-due list for billing and the over-PO heads-up to the City, and
+# files billing's replies on their jobs. It creates drafts only: it never sends
+# email and never changes Aspire.
+#
+# GitHub drops scheduled runs under load (see CLAUDE.md); point cron-job.org
+# at workflow_dispatch for the real cadence. State is kept per draft and per
+# reply, so a missed or repeated run does not duplicate anything. Off-:00
+# minutes on purpose.
+
+on:
+  schedule:
+    - cron: '7,22,37,52 13-23 * * 1-5'    # ~7am-6pm Central
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'run | dry-run (build only, write and post nothing)'
+        required: false
+        type: choice
+        options: [run, dry-run]
+        default: run
+
+concurrency:
+  group: fw-completion-billing-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install openpyxl msal pillow
+      - name: Run
+        env:
+          ASPIRE_REPORTING_CLIENT_ID: ${{ secrets.ASPIRE_REPORTING_CLIENT_ID }}
+          ASPIRE_REPORTING_SECRET: ${{ secrets.ASPIRE_REPORTING_SECRET }}
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+          MS_CLIENT_SECRET: ${{ secrets.MS_CLIENT_SECRET }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FW_TEAMS_WEBHOOK_URL: ${{ secrets.FW_TEAMS_WEBHOOK_URL }}
+          FW_CITY_TO: ${{ secrets.FW_CITY_TO }}
+          FW_CITY_GREETING: ${{ secrets.FW_CITY_GREETING }}
+        run: |
+          FLAG=""
+          if [ "${{ github.event.inputs.mode }}" = "dry-run" ]; then FLAG="--dry-run"; fi
+          python scripts/fw-completion-billing-agent.py $FLAG
+
+  notify-failure:
+    needs: [agent]
+    if: failure() || cancelled()
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      workflow_name: "FW Irrigation Completion & Billing Agent"
+    secrets: inherit

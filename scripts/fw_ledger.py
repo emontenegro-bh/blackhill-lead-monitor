@@ -53,7 +53,9 @@ AGENTS = {
     "estimates-proposals": "FW Irrigation Estimates & Proposals Agent: change order from the technician's parts, "
                            "the City proposal draft (after checking Sent), and PO entry",
     "scheduling":  "FW Irrigation Scheduling Agent: keeps the ops manager's scheduling draft current",
-    "completion-billing": "Completion emails, pre-invoice check, the ready-to-invoice list",
+    "completion-billing": "FW Irrigation Completion & Billing Agent: past-due list and over-PO heads-up "
+                          "drafts, and reads the billing replies; also owns completion emails, the "
+                          "pre-invoice check and the ready-to-invoice list",
     "coordinator": "Runs the Aspire screens for the other agents; posts the Teams summary",
 }
 
@@ -71,6 +73,9 @@ DEADLINES = {
     "schedule-emergency": ("scheduling",         1),
     "completion-email":   ("completion-billing", 8),
     "pre-invoice-check":  ("completion-billing", 8),
+    "past-due-draft":     ("completion-billing", 1),  # an invoice crossed the past-due line
+    "over-po-draft":      ("completion-billing", 2),  # a finished job is over its PO
+    "decide-carlos-reply": ("evelin",            4),  # a billing question, or a job stuck 2+ weeks
     "aspire-ui":          ("coordinator",        4),
     "send-draft":         ("evelin",             4),   # a draft is waiting in her Drafts
     "draft-city-reply":   ("coordinator",        2),   # routine answer to a City email, draft only
