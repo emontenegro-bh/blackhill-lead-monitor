@@ -174,13 +174,19 @@ def fetch_html(url, **kwargs):
     so every historical posting would resurface as new.
     """
     try:
-        return fetch(url, **kwargs).text
+        html = fetch(url, **kwargs).text
     except requests.HTTPError as e:
         code = getattr(e.response, "status_code", 0)
         if code not in (403, 406, 429, 503):
             raise
         log(f"  {url}: HTTP {code} direct, retrying through Firecrawl")
         return firecrawl_html(url)
+    # CivicPlus also serves an Anubis browser check with HTTP 200, so no
+    # HTTPError is raised (Azle and Richland Hills, first seen Dec 2026).
+    if 'id="anubis_challenge"' in html:
+        log(f"  {url}: browser check served as HTTP 200, retrying through Firecrawl")
+        return firecrawl_html(url)
+    return html
 
 
 def make_item(source, agency, bid_id, title, close="", url="", ref=""):
