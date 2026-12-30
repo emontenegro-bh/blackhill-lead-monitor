@@ -354,7 +354,7 @@ def run_overdue():
     soon_cut = fw_ledger.add_business_hours(datetime.now(timezone.utc), 2).isoformat()
     soon = [t for t in fw_ledger.open_tasks() if t["due_at"] <= soon_cut and t not in over]
     if not over and not soon:
-        post(["FW deadlines: nothing overdue, nothing due in the next 2 business hours."], False)
+        post(["FW deadlines: nothing overdue, nothing due in the next 2 business hours."], True)  # Evelin wants every FW post to ping (2026-12-29)
         return 0
     lines = [f"FW deadlines: {len(over)} overdue, {len(soon)} due within 2 business hours"]
     lines += ["OVERDUE " + fw_ledger.fmt_task(t) for t in over]
