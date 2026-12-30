@@ -376,4 +376,14 @@ if IN_CI:
 if __name__ == "__main__":
     name = "fw-irrigation-city-email-agent" + ("-overdue" if OVERDUE else "")
     with db.track(name):
-        sys.exit(run_overdue() if OVERDUE else run_mail())
+        if OVERDUE:
+            sys.exit(run_overdue())
+        rc = run_mail()
+        try:                                      # Surface watch: never fails the mail run
+            alerts = fw_ledger.surface_alerts(write=not DRY_RUN)
+            if alerts:
+                post(["FW Surface watch: needs you"] + alerts, True)
+            log(f"surface watch: {len(alerts)} alert(s)")
+        except Exception as e:
+            log(f"surface watch failed: {type(e).__name__}")
+        sys.exit(rc)
