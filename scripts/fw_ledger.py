@@ -14,6 +14,7 @@ did it, and nothing gets done twice.
   python3 fw_ledger.py add <owner> <opp#|-> "<action>" [--kind K] [--by NAME]
   python3 fw_ledger.py done <task id> [--note "..."] [--by NAME]
   python3 fw_ledger.py reply-briefs       # City emails waiting for a reply draft, as JSON
+  python3 fw_ledger.py heartbeat start|done  # Surface run check-in (watched by surface_alerts)
 
 Deadlines count business hours only: Monday to Friday, 8am to 5pm Central,
 skipping the closure days held in the Supabase state key fw-closed-days
@@ -295,10 +296,75 @@ def fmt_task(t):
     return f"[{t['id']}] {t['owner']}: {t['action']}{(' (' + where + ')') if where else ''}, due {fmt_due(t['due_at'])}"
 
 
+
+# ------------------------------------------------------------ surface watch ---
+# The always-on Surface does the Aspire screen work at fixed times. Its launcher
+# writes "start" and the run writes "done" to SURFACE_STATE. surface_alerts()
+# runs in the cloud (City Email Agent, every 15 min) and returns one line per
+# problem, each raised once: a scheduled run that never started (machine off or
+# asleep), a run started 90+ minutes ago that never finished (window frozen or
+# waiting for an answer), and a new request left unfinished 3+ business hours.
+SURFACE_STATE = "fw-surface-heartbeat"
+SURFACE_WATCH_STATE = "fw-surface-watch"
+SURFACE_SLOTS = [(7, 0), (10, 0), (13, 0), (15, 30)]   # Task Scheduler times, Central
+
+
+def heartbeat(stage):
+    s = db.load_state(SURFACE_STATE, {}) or {}
+    s[stage] = _now()
+    db.save_state(SURFACE_STATE, s)
+
+
+def _ts(v):
+    return datetime.fromisoformat(v) if v else None
+
+
+def surface_alerts(now=None, write=True):
+    now = now or datetime.now(timezone.utc)
+    c = now.astimezone(CENTRAL)
+    hb = db.load_state(SURFACE_STATE, {}) or {}
+    watch = db.load_state(SURFACE_WATCH_STATE, {}) or {}
+    sent = set(watch.get("sent", []))
+    started, done = _ts(hb.get("start")), _ts(hb.get("done"))
+    out = []
+    if _open_day(c.date()):
+        for h, m in SURFACE_SLOTS:
+            slot = c.replace(hour=h, minute=m, second=0, microsecond=0)
+            key = "miss:" + slot.isoformat()
+            if (slot + timedelta(minutes=30) <= c < slot + timedelta(hours=3)
+                    and (not started or started < slot - timedelta(minutes=2))
+                    and key not in sent):
+                out.append(f"The {slot.strftime('%I:%M %p').lstrip('0')} Surface run did not start. "
+                           "Check the Surface is on and awake (remote desktop).")
+                sent.add(key)
+    if started and (not done or done < started) and now - started > timedelta(minutes=90):
+        key = "hang:" + hb["start"]
+        if key not in sent:
+            out.append(f"The Surface run that started at "
+                       f"{started.astimezone(CENTRAL).strftime('%I:%M %p').lstrip('0')} has not finished "
+                       "after 90 minutes. Check the Claude window on the Surface: frozen (title says "
+                       "Select: press Esc) or waiting for an answer.")
+            sent.add(key)
+    q = db.load_state("fw-opps-to-finish", {}) or {}
+    q = q.get("opps", []) if isinstance(q, dict) else q
+    for j in q:
+        created = _ts(j.get("created_at"))
+        if created and add_business_hours(created, 3) <= now:
+            key = f"opp:{j.get('opp_no')}"
+            if key not in sent:
+                out.append(f"#{j.get('opp_no')} has waited 3+ business hours to be finished in Aspire.")
+                sent.add(key)
+    if out and write:
+        watch["sent"] = sorted(sent)[-300:]
+        db.save_state(SURFACE_WATCH_STATE, watch)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("sync")
+    p = sub.add_parser("heartbeat", help="Surface run check-in"); p.add_argument("stage", choices=["start", "done"])
     p = sub.add_parser("open"); p.add_argument("owner", nargs="?")
     sub.add_parser("overdue")
     p = sub.add_parser("job"); p.add_argument("opp", type=int)
@@ -331,7 +397,9 @@ the "done" command):
 A brief with no "graph_id" cannot be queued; answer it from the mailbox.""")
     a = ap.parse_args()
 
-    if a.cmd == "reply-briefs":
+    if a.cmd == "heartbeat":
+        heartbeat(a.stage); print("heartbeat", a.stage)
+    elif a.cmd == "reply-briefs":
         if os.environ.get("GITHUB_ACTIONS"):
             sys.exit("reply-briefs prints mail content; it does not run on GitHub Actions")
         print(json.dumps(reply_briefs(), indent=1, default=str))

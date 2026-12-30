@@ -354,7 +354,7 @@ def run_overdue():
     soon_cut = fw_ledger.add_business_hours(datetime.now(timezone.utc), 2).isoformat()
     soon = [t for t in fw_ledger.open_tasks() if t["due_at"] <= soon_cut and t not in over]
     if not over and not soon:
-        post(["FW deadlines: nothing overdue, nothing due in the next 2 business hours."], False)
+        post(["FW deadlines: nothing overdue, nothing due in the next 2 business hours."], True)  # Evelin wants every FW post to ping (2026-12-29)
         return 0
     lines = [f"FW deadlines: {len(over)} overdue, {len(soon)} due within 2 business hours"]
     lines += ["OVERDUE " + fw_ledger.fmt_task(t) for t in over]
@@ -376,4 +376,14 @@ if IN_CI:
 if __name__ == "__main__":
     name = "fw-irrigation-city-email-agent" + ("-overdue" if OVERDUE else "")
     with db.track(name):
-        sys.exit(run_overdue() if OVERDUE else run_mail())
+        if OVERDUE:
+            sys.exit(run_overdue())
+        rc = run_mail()
+        try:                                      # Surface watch: never fails the mail run
+            alerts = fw_ledger.surface_alerts(write=not DRY_RUN)
+            if alerts:
+                post(["FW Surface watch: needs you"] + alerts, True)
+            log(f"surface watch: {len(alerts)} alert(s)")
+        except Exception as e:
+            log(f"surface watch failed: {type(e).__name__}")
+        sys.exit(rc)
