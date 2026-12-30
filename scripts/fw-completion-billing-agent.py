@@ -589,12 +589,15 @@ def stuck_duty(mail, rows, due, state, report):
 
 def post_teams(report):
     lines = []
+    # One bullet per item, never a paragraph (Evelin, 2026-12-30).
+    def bullet(s):
+        return s if s.lstrip().startswith("-") else f"- {s}"
     if report["drafts"]:
-        lines.append("FW Irrigation Completion & Billing Agent: ready for you in Drafts: "
-                     + "; ".join(report["drafts"]) + ".")
+        lines.append("FW Irrigation Completion & Billing Agent: ready for you in Drafts")
+        lines += [bullet(d) for d in report["drafts"]]
     if report["needs"]:
-        lines.append("FW Irrigation Completion & Billing Agent: needs you:")
-        lines += report["needs"]
+        lines.append("FW Irrigation Completion & Billing Agent: needs you")
+        lines += [bullet(n) for n in report["needs"]]
     if not lines:
         return
     text = "\n".join(lines)
